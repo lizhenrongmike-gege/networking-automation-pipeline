@@ -1,0 +1,1 @@
+That's good, and besides that, if the position is a remote position, we are still trying to find the rightest person as possible, so in this case, we would need to adopt a different search strategy. Take a look at this output from google notebook LM and tell me your design, do not write any code yet: 

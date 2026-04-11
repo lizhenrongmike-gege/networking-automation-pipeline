@@ -1,0 +1,75 @@
+# ============================================================
+# SECRETS — never commit
+# ============================================================
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+*.pem
+*.key
+
+# ============================================================
+# Personal data (PII) — yours and third parties'
+# ============================================================
+user_profile.json
+career_ledger.yaml
+career_ledger.backup_*.yaml
+target_jobs.xlsx
+~$*.xlsx
+# Run outputs contain real recipient names + emails — never publish
+docs/EMAIL_AUDIT_*.md
+tests/test_run_report_*.md
+
+# ============================================================
+# Runtime artifacts
+# ============================================================
+drafts/
+drafts_queue.json
+networking_metrics.json
+logs/
+*.log
+data/quota_state.json
+data/test_run_*.log
+data/zyphra_job.xlsx
+
+# ============================================================
+# Python
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ============================================================
+# IDE / OS
+# ============================================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# ============================================================
+# Vendored / unrelated
+# ============================================================
+linkedin-mcp-server/
+.claude/
+
+# ============================================================
+# Backup / scratch
+# ============================================================
+*.bak
+*.orig
+*.tmp
