@@ -394,17 +394,22 @@ class EnrichmentRouter:
                 contact["last_name"] = result.get("last_name") or contact.get("last_name", "")
                 contact["enriched_title"] = result.get("current_title", "")
                 contact["enriched_company"] = result.get("current_company", "")
+                contact["headline"] = result.get("headline", "")
+                contact["about"] = result.get("about", "")
                 contact["city"] = result.get("location") or contact.get("city", "")
                 contact["schools"] = result.get("schools", [])
                 contact["is_boston_college_alum"] = result.get("is_boston_college_alum", False)
                 contact["enrichment_text"] = result.get("experience_summary", "")
+                contact["recent_activity"] = result.get("recent_activity", "")
                 contact["_enriched"] = True
                 contact["_enriched_by"] = used_route
                 enriched_total += 1
                 self._stats[used_route]["success"] += 1
+                headline_short = (contact.get('headline') or '')[:60]
                 print(f"   [Enriched/{used_route}] {contact.get('name')} — "
                       f"{contact.get('enriched_title')} at {contact.get('enriched_company')} | "
-                      f"{contact.get('city')} | Schools: {', '.join(contact.get('schools', [])) or 'N/A'}")
+                      f"{contact.get('city')} | Schools: {', '.join(contact.get('schools', [])) or 'N/A'}"
+                      f"{' | Headline: ' + headline_short if headline_short else ''}")
             else:
                 self._stats["snippet_only"]["success"] += 1
 

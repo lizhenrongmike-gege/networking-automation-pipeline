@@ -221,15 +221,51 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
         desc = entry.get("description") or ""
         return desc[:80] if desc else ""
 
+    @staticmethod
+    def _extract_title_from_position(position: str, company: str) -> str:
+        """Extract job title from BrightData's 'position' field.
+
+        BrightData format: "Shift Coördinator @ Pfizer"
+        We want just: "Shift Coördinator"
+        """
+        if not position:
+            return ""
+        # Strip " @ Company" suffix if present
+        for sep in (" @ ", " at ", " - "):
+            if sep in position:
+                return position.split(sep)[0].strip()
+        # If company name appears at end, strip it
+        if company and position.lower().endswith(company.lower()):
+            return position[: -len(company)].rstrip(" -@|").strip()
+        return position
+
+    @staticmethod
+    def _extract_recent_activity(data: Dict, max_items: int = 3) -> str:
+        """Extract recent LinkedIn activity/posts as a short summary."""
+        activity = data.get("activity") or []
+        if not activity:
+            return ""
+        snippets = []
+        for item in activity[:max_items]:
+            text = item.get("title") or ""
+            if text:
+                # Truncate long posts to first 150 chars
+                snippets.append(text[:150].rstrip() + ("..." if len(text) > 150 else ""))
+        return " || ".join(snippets)
+
     def _normalize(self, data: Dict) -> Optional[Dict]:
         """Normalize Bright Data LinkedIn profile response to our standard schema.
 
-        Key BrightData field names (discovered from live response):
+        Key BrightData field names (from live API response):
+          - position               : headline string, e.g. "Shift Coördinator @ Pfizer"
+          - about                  : LinkedIn "About" section (self-written bio)
+          - activity               : recent posts/interactions
           - current_company_name   : plain string for current company
           - current_company        : nested dict {name, link, company_id, location}
+          - experience[i].company  : company name (string)
+          - experience[i].title    : company name (NOT job title — BrightData quirk)
           - education[i].url       : LinkedIn school URL (school name must be parsed)
-          - education[i].title     : degree/field of study (NOT the school name)
-          - experience             : may be empty on free-tier responses
+          - education[i].title     : school name (string)
         """
         if not data:
             return None
@@ -238,7 +274,13 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
         education: List[Dict] = data.get("education") or []
         school_names = []
         for entry in education:
+            # Try the title field first (BrightData often puts school name here)
+            school_from_title = entry.get("title") or ""
             name = self._school_name_from_edu_entry(entry)
+            if not name and school_from_title:
+                name = school_from_title
+            elif not name:
+                pass
             if name:
                 school_names.append(name)
         is_bc = any("boston college" in s.lower() for s in school_names)
@@ -250,27 +292,52 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
             or ""
         )
 
-        # --- Current title (experience may be empty on free tier) ---
-        experience: List[Dict] = data.get("experience") or data.get("experiences") or []
-        current = next(
-            (e for e in experience if not e.get("end_date") and not e.get("to_date")),
-            experience[0] if experience else {},
+        # --- Headline / position (BrightData calls it "position", not "headline") ---
+        headline = data.get("position") or data.get("headline") or ""
+
+        # --- Current title ---
+        # BrightData's experience[].title is often the COMPANY name, not job title.
+        # The real title lives in the top-level "position" field.
+        # Priority: position (parsed) > experience fields > fallback
+        current_title = self._extract_title_from_position(
+            data.get("position") or "", current_company
         )
-        current_title = (
-            current.get("title")
-            or current.get("position")
-            or data.get("position")
-            or data.get("current_title")
-            or ""
-        )
+        if not current_title:
+            experience: List[Dict] = data.get("experience") or data.get("experiences") or []
+            current = next(
+                (e for e in experience if not e.get("end_date") and not e.get("to_date")),
+                experience[0] if experience else {},
+            )
+            current_title = (
+                current.get("position")
+                or data.get("current_title")
+                or ""
+            )
+        else:
+            experience = data.get("experience") or data.get("experiences") or []
 
         # --- Experience summary (top 4 roles) ---
-        exp_summary = " | ".join(
-            f"{e.get('title') or e.get('position', '')} @ "
-            f"{self._extract_company_str(e.get('company') or e.get('companyName') or e.get('company_name'))}"
-            for e in experience[:4]
-            if e.get("title") or e.get("position")
-        )
+        # Use company field for company name; avoid experience[].title (it's company name)
+        exp_parts = []
+        for e in experience[:4]:
+            company_str = self._extract_company_str(
+                e.get("company") or e.get("companyName") or e.get("company_name")
+            )
+            role_str = e.get("position") or ""
+            # If no position field, try duration as a signal this is a real entry
+            if not role_str and not company_str:
+                continue
+            if role_str:
+                exp_parts.append(f"{role_str} @ {company_str}" if company_str else role_str)
+            elif company_str:
+                exp_parts.append(company_str)
+        exp_summary = " | ".join(exp_parts)
+
+        # --- About section ---
+        about = data.get("about") or ""
+
+        # --- Recent activity ---
+        recent_activity = self._extract_recent_activity(data)
 
         # --- Name ---
         full_name = (
@@ -283,11 +350,13 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
             "full_name": full_name,
             "first_name": data.get("first_name") or "",
             "last_name": data.get("last_name") or "",
-            "headline": data.get("headline") or "",
+            "headline": headline,
+            "about": about,
             "current_title": current_title,
             "current_company": current_company,
             "location": data.get("location") or data.get("city") or "",
             "schools": school_names,
             "is_boston_college_alum": is_bc,
             "experience_summary": exp_summary,
+            "recent_activity": recent_activity,
         }

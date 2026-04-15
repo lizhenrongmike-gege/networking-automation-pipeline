@@ -19,30 +19,66 @@ _INVALID_FIRST_NAMES = frozenset({
     'specialist', 'consultant', 'lead', 'founder', 'intern', 'staff',
 })
 
+# Persona length budgets (words) for the full assembled email body
+_PERSONA_WORD_BUDGET = {
+    "recruiter": (50, 80),
+    "hiring_manager": (60, 80),
+    "bridge_contact": (60, 80),
+    "senior_ic": (60, 80),
+    "bc_alumni": (50, 75),
+}
 
-class GeneratedEmail(BaseModel):
-    subject: str = Field(description="The subject line of the email. Keep it short and engaging — no generic filler.")
-    body: str = Field(description="The body of the networking email. Clean paragraph breaks. Under 120 words. Must reference at least one specific fact from the PERSONALIZATION INTEL section if available.")
+
+class IcebreakerOutput(BaseModel):
+    icebreaker: str = Field(description="1-2 sentences, 15-30 words. Must be declarative statements, NOT questions. Reference one specific, verifiable detail about the recipient.")
+    company_short: str = Field(description="Casual shortened version of the RECIPIENT's company name (e.g., 'NetBrain' not 'NetBrain Technologies Inc.').")
+    role_short: str = Field(description="Casual reference to the role the SENDER is applying for — from 'Role Applied For' in sender context (e.g., 'the GRC role', 'the analyst role'). NOT the recipient's job title.")
+    their_challenge: str = Field(description="One short phrase naming a problem their team likely faces (Recruiter/HM only; empty string for Peer/Senior/Alumni).")
+    subject_hook: str = Field(description="2-5 word phrase for subject line slot. Must pass the 'would someone on their team say this?' test. Do NOT start with 'your' — the template already adds that word where needed.")
+    curiosity_question: str = Field(description="One open-ended question about their experience (Peer/Senior/Alumni only; empty string for Recruiter/HM). Must be DIFFERENT from anything asked in the icebreaker.")
 
 
-# ─── Banned Phrases ─────────────────────────────────────────────────────────
 BANNED_PHRASES = [
     "I hope this finds you well",
     "I hope this message finds you well",
     "I am reaching out to express",
-    "reaching out to express my",
     "Your work inspires",
-    "your work truly inspires",
     "I admire your impressive career",
     "I would greatly appreciate",
-    "truly inspires those of us who are passionate about",
     "I couldn't resist reaching out",
     "express my admiration",
-    "incredibly appealing",
     "I was thrilled",
     "I am excited to",
     "I am deeply impressed",
 ]
+
+
+_SOURCE_PRIORITY = {
+    "recruiter": "1. company_news  2. recipient_detail  3. role-anchored reference  4. generic role mention",
+    "hiring_manager": "1. recent_activity  2. recipient_detail  3. company_news  4. the hiring signal itself",
+    "bridge_contact": "1. about  2. headline  3. recent_activity  4. recipient_detail",
+    "senior_ic": "1. recent_activity  2. about  3. experience_summary  4. headline",
+    "bc_alumni": "1. shared schools  2. about  3. experience_summary  4. career trajectory",
+}
+
+
+def _university_short(university: str) -> str:
+    """Turn 'Boston College' -> 'BC'. Single-word universities stay intact."""
+    if not university:
+        return ""
+    words = [w for w in university.split() if w and w[0].isupper()]
+    if len(words) >= 2:
+        return "".join(w[0] for w in words)
+    return university
+
+
+def _trim(text: str, max_chars: int) -> str:
+    if not text:
+        return ""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars].rstrip() + "…"
 
 
 class EmailGenerator:
@@ -50,7 +86,6 @@ class EmailGenerator:
         with open(user_profile_path, 'r') as f:
             self.user_profile = json.load(f)
 
-        # Load career_ledger.yaml as structured data
         try:
             with open(CAREER_LEDGER_PATH, 'r', encoding='utf-8') as f:
                 self.career_ledger = yaml.safe_load(f)
@@ -58,300 +93,283 @@ class EmailGenerator:
             print(f"Warning: Could not load career_ledger.yaml: {e}")
             self.career_ledger = {}
 
-    def _select_top_achievements(self, jd_data: dict, n: int = 5) -> str:
-        """
-        Pre-filter career ledger to the top N most relevant achievements
-        by matching keywords_natural against JD skills/keywords/tech.
-        Returns a formatted string for prompt injection.
-        """
-        # Build the JD keyword set for matching
+    # ─── Achievement selection ──────────────────────────────────────────────
+    def _scored_achievements(self, jd_data: dict):
         jd_keywords = set()
         for field in ['core_skills', 'domain_keywords', 'niche_tech_stack']:
             for kw in jd_data.get(field, []):
                 jd_keywords.add(kw.lower().strip())
-
-        # Also add the role_title words for broader matching
         for word in jd_data.get('role_title', '').lower().split():
             if word not in ('senior', 'junior', 'lead', 'the', 'a', 'an', 'of', 'at', 'for', 'and', 'in'):
                 jd_keywords.add(word)
 
-        scored_achievements = []
-
-        # Score work_experience achievements
+        scored = []
         for role_entry in self.career_ledger.get('work_experience', []):
-            role_title = role_entry.get('role', 'Unknown Role')
-            company = role_entry.get('company', 'Unknown')
             for ach in role_entry.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
                 if score > 0:
-                    scored_achievements.append((score, role_title, company, ach))
-
-        # Score independent_projects achievements
+                    scored.append((score, role_entry.get('role', ''), role_entry.get('company', ''), ach))
         for proj in self.career_ledger.get('independent_projects', []):
-            proj_name = proj.get('project_name', 'Unknown Project')
             for ach in proj.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
                 if score > 0:
-                    scored_achievements.append((score, proj_name, 'Independent', ach))
+                    scored.append((score, proj.get('project_name', ''), 'Independent', ach))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return scored
 
-        # Sort by score descending, take top N
-        scored_achievements.sort(key=lambda x: x[0], reverse=True)
-        top = scored_achievements[:n]
+    def _select_proof_point(self, jd_data: dict) -> str:
+        """Pick the best JD-matched achievement and format one proof sentence.
 
-        if not top:
-            # Fallback: return the first 3 work_experience achievements
-            fallback = []
-            for role_entry in self.career_ledger.get('work_experience', [])[:2]:
-                for ach in role_entry.get('achievements', [])[:2]:
-                    fallback.append({
-                        "role": role_entry.get('role'),
-                        "company": role_entry.get('company'),
-                        "action": ach.get('action', ''),
-                        "metric": ach.get('metric', ''),
-                        "reframe_ceiling": ach.get('reframe_ceiling', ''),
-                    })
-            return json.dumps(fallback, indent=2)
-
-        # Format for prompt
-        formatted = []
-        for score, role, company, ach in top:
-            formatted.append({
-                "role": role,
-                "company": company,
-                "action": ach.get('action', ''),
-                "metric": ach.get('metric', 'none'),
-                "outcome": ach.get('outcome', ''),
-                "reframe_ceiling": ach.get('reframe_ceiling', ''),
-            })
-        return json.dumps(formatted, indent=2)
-
-    def _build_personalization_section(self, research_brief: dict) -> str:
-        """Build the PERSONALIZATION INTEL prompt section from research_brief."""
-        if not research_brief:
-            return ""
-
-        parts = []
-        if research_brief.get("recipient_detail"):
-            parts.append(f"- About this person: {research_brief['recipient_detail']}")
-        if research_brief.get("company_news"):
-            parts.append(f"- Recent company news: {research_brief['company_news']}")
-        if research_brief.get("team_context"):
-            parts.append(f"- Team/department detail: {research_brief['team_context']}")
-
-        if not parts:
-            return ""
-
-        return "\n\nPERSONALIZATION INTEL (you MUST reference at least one of these facts naturally in the email):\n" + "\n".join(parts)
-
-    def _get_strategy_prompt(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> str:
-        # JD Data
-        role_title = jd_data.get('role_title', 'this role')
-        strategic_goal = jd_data.get('strategic_goal', '')
-        niche_tech = ', '.join(jd_data.get('niche_tech_stack', []))
-        experience_summary = recipient.get('experience_summary', '')
-
-        # User profile fields
-        user_name = self.user_profile.get('name')
-        university = self.user_profile.get('education', {}).get('university')
-        linkedin_url = self.user_profile.get('linkedin_url', 'linkedin.com/in/your-handle')
-        user_email = self.user_profile.get('email', 'you@example.com')
-        user_phone = self.user_profile.get('phone', '')
-
-        # Sanitize first_name: reject title words that slipped through earlier filters
-        first_name = recipient.get('first_name', 'There')
-        if first_name.lower() in _INVALID_FIRST_NAMES:
-            first_name = 'There'
-            recipient = {**recipient, 'first_name': first_name}
-
-        # Top achievements filtered for this JD
-        top_achievements = self._select_top_achievements(jd_data)
-
-        # Research intel
-        personalization_section = self._build_personalization_section(research_brief)
-
-        # Banned phrases string
-        banned_str = "\n".join(f'  - "{phrase}"' for phrase in BANNED_PHRASES)
-
-        base_prompt = f"""You are writing a first-touch cold networking email. Your goal is to sound like a real human who did their homework — NOT like a template.
-
-SENDER:
-  Name: {user_name}
-  University: {university}
-
-RECIPIENT:
-  Name: {recipient.get('name', 'There')} (First name: {recipient.get('first_name', 'There')})
-  Title: {recipient.get('title')}
-  Company: {recipient.get('company')}
-  Background: {experience_summary if experience_summary else 'Not available'}
-
-JOB CONTEXT:
-  Role: {role_title}
-  Strategic Goal: {strategic_goal}
-  Tech Stack: {niche_tech}
-
-TOP RELEVANT ACHIEVEMENTS (pick the ONE best fit — respect reframe_ceiling):
-{top_achievements}
-{personalization_section}
-
-BANNED PHRASES — NEVER use any of these (instant disqualification):
-{banned_str}
-"""
-
-        # ─── Persona-specific strategy ───────────────────────────────────
-        if persona == "recruiter":
-            strategy = f"""
-PERSONA: Recruiter
-GOAL: Make their job easy. Show you're a qualified match for {role_title} in 3 sentences.
-TONE: Professional-warm. Direct. Helpful. You're solving their sourcing problem.
-
-STRUCTURE GUIDANCE (flexible, not numbered steps):
-- Open with the specific role you're interested in. No generic greetings.
-- ONE quantifiable achievement that proves fit (from TOP RELEVANT ACHIEVEMENTS above).
-- End with a quick ask: 10-minute chat or "happy to share more context."
-- Include LinkedIn link in sign-off.
-- 50-125 words total.
-
-EXAMPLE (for tone/length reference only — do NOT copy this):
----
-Subject: {role_title} — SQL + risk ops background
-
-Hi {{first_name}},
-
-I saw the {role_title} listing and wanted to reach out — my background lines up closely with what the team is looking for.
-
-At Ant Group, I ran daily KYC triage on the Zyla payments platform, using SQL to consolidate sanctions data and resolving roughly half of daily alerts. Before that, I built ETL pipelines processing 60K+ records at Boston College.
-
-Would a quick 10-minute call make sense to see if there's a fit?
-
-{user_name}
----
-"""
-        elif persona == "hiring_manager":
-            strategy = f"""
-PERSONA: Hiring Manager
-GOAL: Show you understand their problem and can help solve it. Lead with value, not credentials.
-TONE: Strategic, peer-level. You're a problem-solver reaching out, not an applicant begging.
-
-STRUCTURE GUIDANCE (flexible, not numbered steps):
-- Open with a value-driven hook. If you have company news from PERSONALIZATION INTEL, reference it. Otherwise, reference the hiring signal itself.
-- ONE metric-backed proof point from TOP RELEVANT ACHIEVEMENTS.
-- Low-friction CTA: 15 minutes or "happy to share more over email."
-- Under 100 words total. No filler.
-
-EXAMPLE (for tone/length reference only — do NOT copy this):
----
-Subject: {recipient.get('company')} + operational analytics
-
-Hi {{first_name}},
-
-I noticed your team is hiring a {role_title} — at Ant Group, I worked on a similar problem: I ran root-cause analysis that cut application rework from 50% to 30% and reduced weekly escalations by a third.
-
-If that kind of operational work is relevant to what your team is building, I'd love a quick 15-minute chat.
-
-{user_name}
----
-"""
-        elif persona in ["bridge_contact", "bc_alumni"]:
-            is_alumni = persona == "bc_alumni"
-            shared_hook = "fellow BC grad" if is_alumni else "someone working in a similar space"
-            strategy = f"""
-PERSONA: {'BC Alumni' if is_alumni else 'Bridge Contact / Peer'}
-GOAL: Build a genuine connection. Seek advice, NOT a job referral. {'Lead with the shared Boston College connection.' if is_alumni else 'Lead with a specific detail about them or their work.'}
-TONE: Warm, genuine, curious. You're a real person asking for insight — not networking on autopilot.
-
-STRUCTURE GUIDANCE (flexible, not numbered steps):
-- {'Open with the shared BC connection.' if is_alumni else 'Open by referencing something specific about them (from PERSONALIZATION INTEL or their title/role).'} 
-- Ask for advice or perspective on their experience — team culture, career path, or a specific challenge in their domain.
-- Do NOT mention your achievements. This is about THEM.
-- Offer a strict 15-minute time limit.
-- 75-100 words total.
-
-EXAMPLE (for tone/length reference only — do NOT copy this):
----
-Subject: {'Fellow BC alum — quick question' if is_alumni else f'Your work at {recipient.get("company")}'}
-
-Hi {{first_name}},
-
-{'I noticed we both went to BC — ' if is_alumni else ''}I came across your profile and was curious about your experience {'at ' + recipient.get('company', '') if recipient.get('company') else 'in the field'}. I'm currently exploring roles in {role_title.lower().split()[0] if role_title else 'analytics'} and would love to hear your perspective on what the team culture is like and what's been most rewarding about your work there.
-
-Would you have 15 minutes for a quick call? Completely flexible on timing.
-
-{user_name}
----
-"""
-        elif persona == "senior_ic":
-            strategy = f"""
-PERSONA: Senior IC / Leader
-GOAL: Earn a response by being ultra-concise and asking a smart question. Show you've done your homework.
-TONE: Respectful of their time. Strategic. No fluff whatsoever.
-
-STRUCTURE GUIDANCE (single approach, not multiple options):
-- Reference their specific work or role (from PERSONALIZATION INTEL if available, otherwise use their title and company).
-- Ask ONE specific, strategic question about their domain.
-- Ultra-low friction CTA: 10 minutes, or "happy to ask over email instead."
-- Under 100 words total. Every word must earn its place.
-
-EXAMPLE (for tone/length reference only — do NOT copy this):
----
-Subject: Quick question on {recipient.get('company')} + {role_title.split()[-1] if role_title else 'analytics'}
-
-Hi {{first_name}},
-
-I've been following {recipient.get('company')}'s growth and noticed the team is expanding the {role_title.lower() if role_title else 'analytics'} function. As someone building out my career in this space, I'm curious — what's the biggest operational challenge your team is navigating right now?
-
-Would 10 minutes work, or happy to keep it to email?
-
-{user_name}
----
-"""
+        Uses the achievement's action + metric; no LLM paraphrasing.
+        """
+        scored = self._scored_achievements(jd_data)
+        if scored:
+            _, _, company, ach = scored[0]
         else:
-            strategy = "Write a highly personalized cold networking email referencing their work and the open role. DO NOT mention a resume."
+            # Fallback: first achievement in first role
+            work = self.career_ledger.get('work_experience', [])
+            if not work or not work[0].get('achievements'):
+                return ""
+            company = work[0].get('company', '')
+            ach = work[0]['achievements'][0]
 
-        formatting_rules = f"""
-MANDATORY RULES:
-1. UNDER 120 words. Mobile-friendly. No walls of text.
-2. NO bracketed placeholders like [Your_Name] or [Company]. Use actual data.
-3. NO resume, CV, or attachment mentions.
-4. Replace {{first_name}} with {recipient.get('first_name', 'There')} in your output.
-5. If PERSONALIZATION INTEL has data, you MUST weave at least one specific fact into the email naturally.
-6. Sign-off MUST be exactly:
+        action = (ach.get('action') or '').strip()
+        if not action:
+            return ""
 
-Sincerely,
-{user_name}
-{user_email}
-{user_phone}
-{linkedin_url}
+        # Take first independent clause (up to first period or semicolon)
+        stop_idx = len(action)
+        for sep in ('. ', '; '):
+            idx = action.find(sep)
+            if idx != -1 and idx < stop_idx:
+                stop_idx = idx
+        sentence = action[:stop_idx].rstrip('.; ').strip()
+
+        # Drop leading "I " if present so we can prepend uniformly
+        low = sentence.lower()
+        if low.startswith('i '):
+            sentence = sentence[2:]
+        # Lowercase first letter so "At X, Led..." reads as "At X, I led..."
+        if sentence and sentence[0].isupper():
+            sentence = sentence[0].lower() + sentence[1:]
+
+        return f"At {company}, I {sentence}."
+
+    # ─── Icebreaker LLM call ────────────────────────────────────────────────
+    def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
+        research_brief = research_brief or {}
+        lines = [
+            f"  Name: {recipient.get('first_name', '')} {recipient.get('last_name', '')}".rstrip(),
+            f"  Title: {recipient.get('title', '')}",
+            f"  Company: {recipient.get('company', '')}",
+        ]
+        headline = _trim(recipient.get('headline') or '', 200)
+        about = _trim(recipient.get('about') or '', 200)
+        recent = _trim(recipient.get('recent_activity') or '', 200)
+        career = _trim(recipient.get('experience_summary') or '', 300)
+        schools = recipient.get('schools') or []
+        city = recipient.get('city') or ''
+        recipient_detail = _trim((research_brief.get('recipient_detail') or ''), 300)
+        company_news = _trim((research_brief.get('company_news') or ''), 300)
+
+        if headline:
+            lines.append(f"  Headline: {headline}")
+        if about:
+            lines.append(f"  About: {about}")
+        if recent:
+            lines.append(f"  Recent Activity: {recent}")
+        if career:
+            lines.append(f"  Career: {career}")
+        if schools:
+            lines.append(f"  Schools: {', '.join(schools)}")
+        if city:
+            lines.append(f"  Location: {city}")
+        if recipient_detail:
+            lines.append(f"  Web Research: {recipient_detail}")
+        if company_news:
+            lines.append(f"  Company News: {company_news}")
+        return "\n".join(lines)
+
+    def _build_icebreaker_prompt(self, persona: str, recipient: dict, jd_data: dict, research_brief: dict) -> str:
+        recipient_block = self._build_recipient_context(recipient, research_brief)
+        priority = _SOURCE_PRIORITY.get(persona, _SOURCE_PRIORITY['senior_ic'])
+        university = self.user_profile.get('education', {}).get('university', '')
+        role_title = jd_data.get('role_title', '')
+        strategic_goal = jd_data.get('strategic_goal', '')
+
+        return f"""You generate personalized icebreakers for cold networking emails. You do NOT write the full email — only the opener and template fills.
+
+RULES:
+- icebreaker: 1-2 sentences, 15-30 words. MUST be declarative statements, NEVER a question. The question goes in curiosity_question (if applicable), not here.
+- Write in a Spartan, conversational tone. No corporate filler. No "I hope this finds you well."
+- Shorten company names naturally (drop "Inc.", "Technologies", "Corporation", "Group").
+- role_short = casual reference to the role the SENDER is applying for (see "Role Applied For" below), e.g. "the analyst role". NOT the recipient's title.
+- subject_hook must pass this test: "Would someone on their team say this to them?"
+  BAD: "Enhancing Client Onboarding" / "Insights on GRC Implementation"
+  GOOD: "quick question about the implementation team" / "risk management work"
+- subject_hook MUST NOT start with the word "your" — the email template prepends "your" where appropriate.
+- For Recruiter/HM: fill their_challenge with a one-phrase problem from the JD context. Leave curiosity_question empty ("").
+- For Peer/Senior/Alumni: fill curiosity_question with one genuine open-ended question about their experience. Leave their_challenge empty ("").
+- curiosity_question must be DIFFERENT from anything asked or implied in the icebreaker (the icebreaker is a statement, the curiosity_question is the ask).
+- curiosity_question should NOT ask about the company generally — ask about THEIR specific experience, a decision they made, or something from their About/activity.
+- Never fabricate details. If no specific intel is available, write a role-anchored icebreaker referencing their title and team.
+
+SOURCE PRIORITY for icebreaker content ({persona}):
+{priority}
+
+RECIPIENT CONTEXT:
+{recipient_block}
+
+SENDER CONTEXT:
+  University: {university}
+  Role Applied For: {role_title}
+  Strategic Goal of Role: {strategic_goal}
+
+PERSONA: {persona}
 """
-        return base_prompt + strategy + formatting_rules
 
-    def generate_email(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> dict:
-        prompt = self._get_strategy_prompt(persona, jd_data, recipient, research_brief)
-
+    def generate_icebreaker(self, persona: str, recipient: dict, jd_data: dict, research_brief: dict = None) -> IcebreakerOutput:
+        prompt = self._build_icebreaker_prompt(persona, recipient, jd_data, research_brief or {})
         response = client.beta.chat.completions.parse(
             model="gpt-4o",
             messages=[
-                {"role": "system", "content": "You write cold outreach emails that sound like a real human wrote them. No corporate filler, no template feel. Every email must reference specific facts — never generic praise. Output strictly the ready-to-send email."},
-                {"role": "user", "content": prompt}
+                {"role": "system", "content": "You produce short, human-sounding icebreakers and template fills for cold networking emails. You never write full emails. Output strictly matches the schema."},
+                {"role": "user", "content": prompt},
             ],
-            response_format=GeneratedEmail,
-            temperature=0.5
+            response_format=IcebreakerOutput,
+            temperature=0.6,
         )
-
         result = response.choices[0].message.parsed
-        body = result.body
 
-        # Post-generation check: warn if banned phrases slipped through
+        # Banned-phrase scan on the icebreaker
+        low = result.icebreaker.lower()
         for phrase in BANNED_PHRASES:
-            if phrase.lower() in body.lower():
-                print(f"   [Email QC] WARNING: Banned phrase detected: \"{phrase}\"")
+            if phrase.lower() in low:
+                print(f"   [Email QC] WARNING: Banned phrase in icebreaker: \"{phrase}\"")
 
-        return {"subject": result.subject, "body": body}
+        # Empty-field fallback
+        if not result.subject_hook.strip():
+            fallback = f"{result.role_short or 'the role'} at {result.company_short or recipient.get('company', '')}"
+            result = result.model_copy(update={"subject_hook": fallback.strip()})
+        return result
+
+    # ─── Template assembly ──────────────────────────────────────────────────
+    def _assemble_email(self, persona: str, ice: IcebreakerOutput, proof_point: str, recipient: dict) -> dict:
+        user_name = self.user_profile.get('name', '')
+        first_name_sender = user_name.split()[0] if user_name else ''
+        university = self.user_profile.get('education', {}).get('university', '')
+        university_short = _university_short(university)
+        linkedin = self.user_profile.get('linkedin_url', '')
+        email = self.user_profile.get('email', '')
+        phone = self.user_profile.get('phone', '')
+
+        first_name = recipient.get('first_name', 'There')
+        if first_name.lower() in _INVALID_FIRST_NAMES:
+            first_name = 'There'
+
+        if persona == "recruiter":
+            subject = f"{ice.role_short} — {ice.subject_hook}"
+            body = (
+                f"Hi {first_name},\n\n"
+                f"{ice.icebreaker}\n\n"
+                f"{proof_point}\n\n"
+                f"Would a quick 10-minute call make sense to check fit? "
+                f"If I'm reaching out to the wrong person, happy to be pointed in the right direction.\n\n"
+                f"Best,\n{user_name}\n{email}\n{phone}\n{linkedin}"
+            )
+        elif persona == "hiring_manager":
+            subject = f"{ice.subject_hook} — quick question"
+            challenge = ice.their_challenge or "this area"
+            body = (
+                f"Hi {first_name},\n\n"
+                f"{ice.icebreaker}\n\n"
+                f"{proof_point}\n\n"
+                f"Would you mind if I shared a quick note on how I'd approach {challenge}? "
+                f"Happy to keep it to email, or 15 min if easier.\n\n"
+                f"If I'm reaching out to the wrong person, could you point me to who owns this area?\n\n"
+                f"Best,\n{user_name}\n{linkedin}"
+            )
+        elif persona == "bridge_contact":
+            subject = ice.subject_hook
+            body = (
+                f"Hi {first_name},\n\n"
+                f"{ice.icebreaker}\n\n"
+                f"{ice.curiosity_question}\n\n"
+                f"Could I send you a couple questions over email? No pressure at all.\n\n"
+                f"{first_name_sender}\n{linkedin}"
+            )
+        elif persona == "senior_ic":
+            hook = ice.subject_hook
+            if hook.lower().startswith("your "):
+                hook = hook[5:]
+            subject = f"your {hook} — quick question"
+            body = (
+                f"Hi {first_name},\n\n"
+                f"{ice.icebreaker}\n\n"
+                f"{ice.curiosity_question}\n\n"
+                f"Would you have 10 minutes to share your perspective? "
+                f"Totally happy to keep it to email if that's easier.\n\n"
+                f"{first_name_sender}\n{linkedin}"
+            )
+        elif persona == "bc_alumni":
+            uni_tag = university_short or university or "alum"
+            subject = f"{uni_tag} alum — {ice.subject_hook}"
+            body = (
+                f"Hi {first_name},\n\n"
+                f"{ice.icebreaker}\n\n"
+                f"{ice.curiosity_question}\n\n"
+                f"Would you have 15 minutes for a quick call? "
+                f"Completely flexible on timing — even a quick reply over email would be great.\n\n"
+                f"{first_name_sender}\n{linkedin}"
+            )
+        else:
+            subject = ice.subject_hook or "quick question"
+            body = (
+                f"Hi {first_name},\n\n{ice.icebreaker}\n\n"
+                f"Would you have 10 minutes to share your perspective?\n\n"
+                f"{first_name_sender}\n{linkedin}"
+            )
+
+        body = self._enforce_length(persona, body, proof_point, ice)
+        return {"subject": subject, "body": body}
+
+    def _enforce_length(self, persona: str, body: str, proof_point: str, ice: IcebreakerOutput) -> str:
+        """If the assembled body exceeds persona budget, trim proof point first, then icebreaker."""
+        budget = _PERSONA_WORD_BUDGET.get(persona)
+        if not budget:
+            return body
+        _, max_words = budget
+        word_count = len(body.split())
+        if word_count <= max_words + 15:  # tolerance
+            return body
+
+        # Try removing proof point if present
+        if proof_point and proof_point in body:
+            trimmed = body.replace(f"{proof_point}\n\n", "").replace(proof_point, "")
+            if len(trimmed.split()) <= max_words + 15:
+                return trimmed
+            body = trimmed
+
+        # Try trimming icebreaker to first sentence
+        if ice.icebreaker and ice.icebreaker in body:
+            first_sent = ice.icebreaker.split('. ')[0].rstrip('.') + '.'
+            body = body.replace(ice.icebreaker, first_sent, 1)
+        return body
+
+    # ─── Orchestrator ───────────────────────────────────────────────────────
+    def generate_email(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> dict:
+        ice = self.generate_icebreaker(persona, recipient, jd_data, research_brief)
+        if persona in ("recruiter", "hiring_manager"):
+            proof_point = self._select_proof_point(jd_data)
+        else:
+            proof_point = ""
+        return self._assemble_email(persona, ice, proof_point, recipient)
 
 
 if __name__ == "__main__":
-    print("Testing Email Generation — 4 Persona Strategies\n")
+    print("Testing Hybrid Email Generation — 5 Persona Strategies\n")
     gen = EmailGenerator()
     test_jd_data = {
         "role_title": "Strategic Finance Analyst",
@@ -362,24 +380,34 @@ if __name__ == "__main__":
         "core_skills": ["SQL", "financial modeling", "data analysis"],
         "domain_keywords": ["ads revenue", "monetization"],
     }
-    base_recipient = {"company": "Instacart", "city": "San Francisco", "state": "CA"}
-
-    # Simulated research brief
+    base_recipient = {"company": "Instacart", "city": "San Francisco"}
     test_research = {
         "recipient_detail": "",
-        "company_news": "Instacart went public in September 2023 and has been expanding its advertising platform.",
+        "company_news": "Instacart went public in September 2023 and is expanding its advertising platform.",
         "team_context": "",
     }
 
     personas = [
-        ("recruiter", {**base_recipient, "first_name": "Sarah", "name": "Sarah Chen", "title": "Technical Recruiter"}),
-        ("hiring_manager", {**base_recipient, "first_name": "Jane", "name": "Jane Park", "title": "Director of Finance"}),
-        ("bc_alumni", {**base_recipient, "first_name": "Mike", "name": "Mike Rivera", "title": "Senior Analyst", "experience_summary": "3 years in revenue ops, transitioned from consulting"}),
-        ("senior_ic", {**base_recipient, "first_name": "David", "name": "David Nguyen", "title": "VP of Finance", "experience_summary": "Led finance transformation at two Series D companies"}),
+        ("recruiter", {**base_recipient, "first_name": "Sarah", "last_name": "Chen", "name": "Sarah Chen", "title": "Technical Recruiter",
+                       "headline": "Technical Recruiter @ Instacart | Hiring Data & Finance Talent"}),
+        ("hiring_manager", {**base_recipient, "first_name": "Jane", "last_name": "Park", "name": "Jane Park", "title": "Director of Finance",
+                            "recent_activity": "Reposted: 'We're building out our ads analytics team — come help us make sense of marketplace economics.'"}),
+        ("bridge_contact", {**base_recipient, "first_name": "Mike", "last_name": "Rivera", "name": "Mike Rivera", "title": "Senior Analyst",
+                            "about": "Revenue ops analyst focused on marketplace unit economics and monetization levers. Previously at McKinsey.",
+                            "experience_summary": "3 years in revenue ops, transitioned from consulting"}),
+        ("senior_ic", {**base_recipient, "first_name": "David", "last_name": "Nguyen", "name": "David Nguyen", "title": "VP of Finance",
+                       "recent_activity": "Shared a post on the shift from ad-spend optimization to unified marketplace economics.",
+                       "experience_summary": "Led finance transformation at two Series D companies"}),
+        ("bc_alumni", {**base_recipient, "first_name": "Elena", "last_name": "Ross", "name": "Elena Ross", "title": "Senior Financial Analyst",
+                       "schools": ["Boston College", "NYU"],
+                       "about": "BC Carroll grad working on marketplace analytics. Love turning messy data into clean decisions."}),
     ]
 
     for persona, recipient in personas:
-        email = gen.generate_email(persona, test_jd_data, recipient, research_brief=test_research)
-        print(f"\n{'='*50}")
-        print(f"--- {persona.upper()} ---")
-        print(f"Subject: {email['subject']}\n\n{email['body']}")
+        try:
+            email = gen.generate_email(persona, test_jd_data, recipient, research_brief=test_research)
+            print(f"\n{'='*60}")
+            print(f"--- {persona.upper()} ---")
+            print(f"Subject: {email['subject']}\n\n{email['body']}")
+        except Exception as e:
+            print(f"\n[ERROR in {persona}] {e}")

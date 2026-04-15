@@ -442,10 +442,27 @@ def process_batch(xlsx_filepath: str):
                         target["title"] = target["enriched_title"]
                     if target.get("enriched_company"):
                         target["company"] = target["enriched_company"]
+                # Promote enrichment fields for email generation
+                target["headline"] = target.get("headline", "")
+                target["about"] = target.get("about", "")
+                target["recent_activity"] = target.get("recent_activity", "")
+                target["experience_summary"] = target.get("enrichment_text", "")
                 if not target.get("email"):
                     print(f"Skipping {target.get('name')} - No email found.")
                     continue
                 email_targets.append(target)
+
+            # Dedupe by email address (prevents double-emails when same person appears in multiple persona pools)
+            seen_emails = set()
+            deduped_targets = []
+            for target in email_targets:
+                addr = target.get("email", "").lower()
+                if addr and addr not in seen_emails:
+                    deduped_targets.append(target)
+                    seen_emails.add(addr)
+                elif addr:
+                    print(f"   [Dedupe] Skipping duplicate email for {target.get('name')} ({target.get('persona')})")
+            email_targets = deduped_targets
 
             # Phase A: Parallel pre-email research (5 workers)
             research_briefs = {}
