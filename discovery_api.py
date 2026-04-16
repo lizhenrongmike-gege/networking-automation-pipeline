@@ -727,6 +727,127 @@ Profile text: {str(raw_content)[:2000]}"""
             _log(f"   [Vertex AI] No verified contacts found after {len(queries)} rounds.")
         return results
 
+    def _search_tavily_hm(self, query: str, company: str, keyword: str, max_results: int = 15) -> List[Dict]:
+        url = "https://api.tavily.com/search"
+        payload = {
+            "api_key": TAVILY_API_KEY,
+            "query": query,
+            "max_results": max_results,
+            "include_raw_content": True,
+        }
+        results = []
+        seen_urls = set()
+        try:
+            response = requests.post(url, json=payload)
+            response.raise_for_status()
+            data = response.json()
+
+            for item in data.get("results", []):
+                item_url = _normalize_linkedin_url(item.get("url", ""))
+                if not item_url or item_url in seen_urls:
+                    continue
+                if "/in/" not in item_url:
+                    continue
+                seen_urls.add(item_url)
+
+                raw_content = item.get("raw_content", "") or item.get("content", "")
+                if not self._verify_profile_with_llm(raw_content, company, keyword):
+                    _log(f"   [Tavily HM] LLM Rejected: {item.get('title')}")
+                    continue
+
+                parsed = _clean_name_from_title(item.get("title", ""))
+                if not parsed:
+                    _log(f"   [Tavily HM] Skipped (bad name parse): {item.get('title')}")
+                    continue
+
+                results.append({
+                    "name": parsed["name"],
+                    "first_name": parsed["first_name"],
+                    "last_name": parsed["last_name"],
+                    "title": keyword,
+                    "company": company,
+                    "linkedin_url": item_url,
+                    "city": "Unknown",
+                    "state": "",
+                })
+                _log(f"   [Tavily HM] Verified: {parsed['name']}")
+        except Exception as e:
+            _log(f"   [Tavily HM] Error: {e}")
+
+        _log(f"   [Tavily HM] {len(results)} verified from query.")
+        return results
+
+    def _search_vertex_ai_hm(self, query: str, company: str, keyword: str, max_results: int = 15) -> List[Dict]:
+        url = (
+            f"https://discoveryengine.googleapis.com/v1/"
+            f"projects/{VERTEX_PROJECT_ID}/locations/global/"
+            f"collections/default_collection/engines/{VERTEX_ENGINE_ID}/"
+            f"servingConfigs/default_search:searchLite"
+        )
+        params = {"key": VERTEX_API_KEY}
+        payload = {"query": query, "pageSize": max_results, "offset": 0}
+
+        results = []
+        seen_urls = set()
+        try:
+            response = requests.post(url, params=params, json=payload)
+            response.raise_for_status()
+            data = response.json()
+
+            for result in data.get("results", []):
+                doc = result.get("document", {}).get("derivedStructData", {})
+                link = _normalize_linkedin_url(doc.get("link", ""))
+                title = doc.get("title", "")
+
+                if not link or link in seen_urls or "/in/" not in link:
+                    continue
+                seen_urls.add(link)
+
+                snippets = doc.get("snippets", [{}])
+                snippet_text = snippets[0].get("snippet", "") if snippets else ""
+                metatags = doc.get("pagemap", {}).get("metatags", [{}])
+                og_description = metatags[0].get("og:description", "") if metatags else ""
+                og_title = metatags[0].get("og:title", "") if metatags else ""
+                raw_content = f"{og_title} {og_description} {snippet_text}"
+
+                if not self._verify_profile_with_llm(raw_content, company, keyword):
+                    _log(f"   [Vertex HM] LLM Rejected: {title}")
+                    continue
+
+                first_name = metatags[0].get("profile:first_name", "") if metatags else ""
+                last_name = metatags[0].get("profile:last_name", "") if metatags else ""
+
+                if first_name and last_name:
+                    first_name = _CREDENTIAL_SUFFIXES.sub('', first_name).strip().rstrip(',').strip()
+                    last_name = _CREDENTIAL_SUFFIXES.sub('', last_name).strip().rstrip(',').strip()
+                    if len(last_name) <= 1:
+                        continue
+                    name_part = f"{first_name} {last_name}"
+                else:
+                    parsed = _clean_name_from_title(title)
+                    if not parsed:
+                        continue
+                    name_part = parsed["name"]
+                    first_name = parsed["first_name"]
+                    last_name = parsed["last_name"]
+
+                results.append({
+                    "name": name_part,
+                    "first_name": first_name.capitalize(),
+                    "last_name": last_name.capitalize() if last_name else "",
+                    "title": keyword,
+                    "company": company,
+                    "linkedin_url": link,
+                    "city": "Unknown",
+                    "state": "",
+                })
+                _log(f"   [Vertex HM] Verified: {name_part}")
+        except Exception as e:
+            _log(f"   [Vertex HM] Error: {e}")
+
+        _log(f"   [Vertex HM] {len(results)} verified from query.")
+        return results
+
     def _discover_employees(self, company: str, keyword: str, domain_keywords: Optional[List[str]] = None, is_alumni_check: bool = False, prefer_linkedin: bool = False, location: str = "", is_remote: bool = False, company_url: str = "", max_contacts: int = 10) -> List[Dict]:
         """Smart Router: Chooses search strategy based on env config and company size."""
         if is_route_enabled("linkedin_mcp_discovery"):

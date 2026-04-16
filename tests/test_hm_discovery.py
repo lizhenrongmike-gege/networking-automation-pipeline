@@ -29,7 +29,7 @@ def test_jd_data_has_team_fields():
     assert data.role_inferred_team == "GTM"
 
 
-from discovery_api import _normalize_linkedin_url, _build_hm_queries
+from discovery_api import _normalize_linkedin_url, _build_hm_queries, ContactDiscoverer
 
 
 def test_normalize_linkedin_url_strips_trailing_slash():
@@ -86,3 +86,73 @@ def test_build_hm_queries_multiword_no_abbreviation():
     assert '"Customer Support"' in queries["tavily_r1"]
     assert "Customer Support" in queries["tavily_r2"]
     assert '"Customer Support"' not in queries["tavily_r2"]
+
+
+@patch("discovery_api.requests.post")
+@patch("discovery_api.TAVILY_API_KEY", "fake-key")
+@patch("discovery_api.OPENAI_API_KEY", None)
+def test_search_tavily_hm_returns_parsed_results(mock_post):
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "results": [
+                {
+                    "title": "Ben Kanellitsas - Klarity - LinkedIn",
+                    "url": "https://www.linkedin.com/in/benkanellitsas",
+                    "content": "Director of GTM Ops at Klarity",
+                    "raw_content": "Director of GTM Ops at Klarity, San Francisco",
+                },
+            ]
+        },
+    )
+    mock_post.return_value.raise_for_status = lambda: None
+
+    discoverer = ContactDiscoverer()
+    query = 'site:linkedin.com/in/ GTM (Director OR VP OR Head OR Lead OR Manager OR Officer OR Senior OR Specialist) "klarityai" OR "Klarity" "San Francisco"'
+    results = discoverer._search_tavily_hm(query, company="Klarity", keyword="GTM", max_results=15)
+
+    assert len(results) == 1
+    assert results[0]["name"] == "Ben Kanellitsas"
+    assert results[0]["linkedin_url"] == "https://www.linkedin.com/in/benkanellitsas"
+    assert results[0]["company"] == "Klarity"
+
+
+@patch("discovery_api.requests.post")
+@patch("discovery_api.VERTEX_API_KEY", "fake-key")
+@patch("discovery_api.VERTEX_PROJECT_ID", "test-project")
+@patch("discovery_api.VERTEX_ENGINE_ID", "test-engine")
+@patch("discovery_api.OPENAI_API_KEY", None)
+def test_search_vertex_ai_hm_returns_parsed_results(mock_post):
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "results": [
+                {
+                    "document": {
+                        "derivedStructData": {
+                            "link": "https://www.linkedin.com/in/benkanellitsas",
+                            "title": "Ben Kanellitsas - Klarity - LinkedIn",
+                            "snippets": [{"snippet": "Director of GTM Ops at Klarity"}],
+                            "pagemap": {
+                                "metatags": [{
+                                    "profile:first_name": "Ben",
+                                    "profile:last_name": "Kanellitsas",
+                                    "og:title": "Ben Kanellitsas",
+                                    "og:description": "Director of GTM Ops at Klarity",
+                                }]
+                            },
+                        }
+                    }
+                }
+            ]
+        },
+    )
+    mock_post.return_value.raise_for_status = lambda: None
+
+    discoverer = ContactDiscoverer()
+    query = 'GTM Klarity San Francisco (Director OR VP OR Head OR Lead)'
+    results = discoverer._search_vertex_ai_hm(query, company="Klarity", keyword="GTM", max_results=15)
+
+    assert len(results) == 1
+    assert results[0]["name"] == "Ben Kanellitsas"
+    assert results[0]["linkedin_url"] == "https://www.linkedin.com/in/benkanellitsas"
