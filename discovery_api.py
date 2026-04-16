@@ -94,6 +94,51 @@ def _clean_name_from_title(title_text: str) -> dict:
 
     return {"name": name_part, "first_name": first, "last_name": last}
 
+
+def _normalize_linkedin_url(url: str) -> str:
+    if not url:
+        return url
+    url = url.split("?")[0].split("#")[0].rstrip("/")
+    url = re.sub(r'https?://\w{2,3}\.linkedin\.com', 'https://www.linkedin.com', url)
+    url = re.sub(r'/in/([^/]+)/\w{2}$', r'/in/\1', url)
+    return url
+
+
+_TAVILY_SENIORITY = "(Director OR VP OR Head OR Lead OR Manager OR Officer OR Senior OR Specialist)"
+_VERTEX_SENIORITY = "(Director OR VP OR Head OR Lead)"
+
+
+def _build_hm_queries(
+    team_keyword: str,
+    team_keyword_2: str,
+    has_abbreviation: bool,
+    role_inferred_team: str,
+    company_name: str,
+    company_domain: str,
+    location: str,
+) -> Dict[str, str]:
+    loc = f'"{location}"' if location else ""
+    domain_anchor = f'"{company_domain}" OR "{company_name}"' if company_domain else f'"{company_name}"'
+
+    is_multiword = " " in team_keyword and not has_abbreviation
+
+    tk_r1 = f'"{team_keyword}"' if is_multiword else team_keyword
+    if is_multiword:
+        tk_r2_tavily = team_keyword_2
+        tk_r2_vertex = team_keyword_2
+    else:
+        tk_r2_tavily = f'"{team_keyword_2}"'
+        tk_r2_vertex = f'"{team_keyword_2}"'
+
+    return {
+        "tavily_r1": f'site:linkedin.com/in/ {tk_r1} {_TAVILY_SENIORITY} {domain_anchor} {loc}'.strip(),
+        "vertex_r1": f'{tk_r1} {company_name} {location} {_VERTEX_SENIORITY}'.strip(),
+        "tavily_r2": f'site:linkedin.com/in/ {tk_r2_tavily} "{company_name}" {loc} "Currently" -Past -Former -Previous'.strip(),
+        "vertex_r2": f'{tk_r2_vertex} {company_name} {location}'.strip(),
+        "vertex_r3": f'{role_inferred_team} {company_name} {location} {_VERTEX_SENIORITY}'.strip(),
+    }
+
+
 class ContactDiscoverer:
     def __init__(self):
         self.zerobounce_base = "https://api.zerobounce.net/v2/validate"
