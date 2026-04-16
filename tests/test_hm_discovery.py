@@ -156,3 +156,74 @@ def test_search_vertex_ai_hm_returns_parsed_results(mock_post):
     assert len(results) == 1
     assert results[0]["name"] == "Ben Kanellitsas"
     assert results[0]["linkedin_url"] == "https://www.linkedin.com/in/benkanellitsas"
+
+
+@patch.object(ContactDiscoverer, "_search_vertex_ai_hm")
+@patch.object(ContactDiscoverer, "_search_tavily_hm")
+@patch("discovery_api.is_route_enabled", return_value=True)
+@patch("discovery_api.TAVILY_API_KEY", "fake")
+@patch("discovery_api.VERTEX_API_KEY", "fake")
+@patch("discovery_api.VERTEX_ENGINE_ID", "fake")
+@patch("discovery_api.VERTEX_PROJECT_ID", "fake")
+def test_discover_hm_merges_and_deduplicates(mock_route, mock_tavily, mock_vertex):
+    mock_tavily.return_value = [
+        {"name": "Ben K", "linkedin_url": "https://www.linkedin.com/in/benk", "first_name": "Ben", "last_name": "K", "title": "GTM", "company": "Klarity", "city": "Unknown", "state": ""},
+        {"name": "Alice A", "linkedin_url": "https://www.linkedin.com/in/alicea", "first_name": "Alice", "last_name": "A", "title": "GTM", "company": "Klarity", "city": "Unknown", "state": ""},
+    ]
+    mock_vertex.return_value = [
+        {"name": "Ben K", "linkedin_url": "https://www.linkedin.com/in/benk", "first_name": "Ben", "last_name": "K", "title": "GTM", "company": "Klarity", "city": "Unknown", "state": ""},
+        {"name": "Carol C", "linkedin_url": "https://www.linkedin.com/in/carolc", "first_name": "Carol", "last_name": "C", "title": "GTM", "company": "Klarity", "city": "Unknown", "state": ""},
+    ]
+
+    discoverer = ContactDiscoverer()
+    results = discoverer._discover_hm(
+        company="Klarity", team_keyword="GTM", team_keyword_2="Go-to-Market",
+        has_abbreviation=True, role_inferred_team="GTM",
+        company_domain="klarityai", location="San Francisco", company_url="",
+        max_contacts=15,
+    )
+
+    urls = [r["linkedin_url"] for r in results]
+    assert len(results) == 3  # Ben deduped
+    assert "https://www.linkedin.com/in/benk" in urls
+    assert "https://www.linkedin.com/in/alicea" in urls
+    assert "https://www.linkedin.com/in/carolc" in urls
+    # Tavily results first in order
+    assert results[0]["name"] == "Ben K"
+    assert results[1]["name"] == "Alice A"
+    assert results[2]["name"] == "Carol C"
+
+
+@patch.object(ContactDiscoverer, "_search_vertex_ai_hm")
+@patch.object(ContactDiscoverer, "_search_tavily_hm")
+@patch("discovery_api.is_route_enabled", return_value=True)
+@patch("discovery_api.TAVILY_API_KEY", "fake")
+@patch("discovery_api.VERTEX_API_KEY", "fake")
+@patch("discovery_api.VERTEX_ENGINE_ID", "fake")
+@patch("discovery_api.VERTEX_PROJECT_ID", "fake")
+def test_discover_hm_fires_r2_when_r1_insufficient(mock_route, mock_tavily, mock_vertex):
+    call_count = {"tavily": 0, "vertex": 0}
+
+    def tavily_side_effect(query, **kwargs):
+        call_count["tavily"] += 1
+        if call_count["tavily"] == 1:
+            return [{"name": "A", "linkedin_url": "https://www.linkedin.com/in/a", "first_name": "A", "last_name": "B", "title": "GTM", "company": "X", "city": "U", "state": ""}]
+        return [{"name": "C", "linkedin_url": "https://www.linkedin.com/in/c", "first_name": "C", "last_name": "D", "title": "GTM", "company": "X", "city": "U", "state": ""}]
+
+    def vertex_side_effect(query, **kwargs):
+        call_count["vertex"] += 1
+        return []
+
+    mock_tavily.side_effect = tavily_side_effect
+    mock_vertex.side_effect = vertex_side_effect
+
+    discoverer = ContactDiscoverer()
+    results = discoverer._discover_hm(
+        company="X", team_keyword="GTM", team_keyword_2="Go-to-Market",
+        has_abbreviation=True, role_inferred_team="GTM",
+        company_domain="xai", location="SF", company_url="", max_contacts=15,
+    )
+
+    assert call_count["tavily"] == 2  # R1 + R2
+    assert call_count["vertex"] >= 2  # R1 + R2 (and possibly R3)
+    assert len(results) == 2

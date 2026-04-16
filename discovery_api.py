@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from pydantic import BaseModel
 from route_config import is_route_enabled
+from concurrent.futures import ThreadPoolExecutor
 
 load_dotenv()
 
@@ -847,6 +848,87 @@ Profile text: {str(raw_content)[:2000]}"""
 
         _log(f"   [Vertex HM] {len(results)} verified from query.")
         return results
+
+    def _discover_hm(
+        self, company: str, team_keyword: str, team_keyword_2: str,
+        has_abbreviation: bool, role_inferred_team: str,
+        company_domain: str, location: str, company_url: str,
+        max_contacts: int = 15,
+    ) -> List[Dict]:
+        queries = _build_hm_queries(
+            team_keyword=team_keyword, team_keyword_2=team_keyword_2,
+            has_abbreviation=has_abbreviation, role_inferred_team=role_inferred_team,
+            company_name=company, company_domain=company_domain, location=location,
+        )
+
+        results = []
+        seen_urls = set()
+
+        def _merge(new_results: List[Dict]):
+            for r in new_results:
+                url = _normalize_linkedin_url(r.get("linkedin_url", ""))
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    r["linkedin_url"] = url
+                    results.append(r)
+
+        tavily_enabled = is_route_enabled("tavily") and TAVILY_API_KEY
+        vertex_enabled = is_route_enabled("vertex_ai") and VERTEX_ENGINE_ID
+
+        _log(f"   [HM Discovery] Round 1 (tight) for {company}...")
+        r1_results = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = []
+            if tavily_enabled:
+                futures.append(pool.submit(
+                    self._search_tavily_hm, queries["tavily_r1"],
+                    company=company, keyword=team_keyword, max_results=15))
+            if vertex_enabled:
+                futures.append(pool.submit(
+                    self._search_vertex_ai_hm, queries["vertex_r1"],
+                    company=company, keyword=team_keyword, max_results=15))
+            for f in futures:
+                r1_results.extend(f.result())
+        _merge(r1_results)
+        _log(f"   [HM Discovery] R1: {len(results)} unique after merge.")
+
+        if len(results) < max_contacts:
+            _log(f"   [HM Discovery] Round 2 (loose) for {company}...")
+            r2_results = []
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = []
+                if tavily_enabled:
+                    futures.append(pool.submit(
+                        self._search_tavily_hm, queries["tavily_r2"],
+                        company=company, keyword=team_keyword, max_results=15))
+                if vertex_enabled:
+                    futures.append(pool.submit(
+                        self._search_vertex_ai_hm, queries["vertex_r2"],
+                        company=company, keyword=team_keyword, max_results=15))
+                for f in futures:
+                    r2_results.extend(f.result())
+            _merge(r2_results)
+            _log(f"   [HM Discovery] R1+R2: {len(results)} unique after merge.")
+
+        if len(results) < max_contacts and vertex_enabled:
+            _log(f"   [HM Discovery] Round 3 (role-inferred, Vertex only) for {company}...")
+            r3_results = self._search_vertex_ai_hm(
+                queries["vertex_r3"], company=company,
+                keyword=role_inferred_team, max_results=15)
+            _merge(r3_results)
+            _log(f"   [HM Discovery] R1+R2+R3: {len(results)} unique after merge.")
+
+        if not results and is_route_enabled("google_cse") and GOOGLE_SEARCH_ENGINE_ID:
+            _log(f"   [HM Discovery] All rounds empty, falling back to Google CSE...")
+            cse_results = self._search_google_cse(
+                company, f"Director of {team_keyword}", location=location,
+                company_url=company_url, max_contacts=max_contacts)
+            _merge(cse_results)
+
+        if not results:
+            _log(f"   [HM Discovery] No results after all rounds for {company}.")
+
+        return results[:max_contacts]
 
     def _discover_employees(self, company: str, keyword: str, domain_keywords: Optional[List[str]] = None, is_alumni_check: bool = False, prefer_linkedin: bool = False, location: str = "", is_remote: bool = False, company_url: str = "", max_contacts: int = 10) -> List[Dict]:
         """Smart Router: Chooses search strategy based on env config and company size."""
