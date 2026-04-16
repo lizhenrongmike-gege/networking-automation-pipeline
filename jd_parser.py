@@ -22,6 +22,32 @@ class JobDescriptionData(BaseModel):
     cross_functional_teams: List[str] = Field(description="Adjacent teams or departments this role will collaborate with (e.g., Marketing, Legal, Sales Ops). Extract from 'Who you will work with' sections.")
     location: str = Field(description="The geographic location of the role (e.g., 'San Francisco, CA', 'New York', 'London'). If not mentioned, output an empty string.")
     is_remote: bool = Field(description="Set to true if the role is explicitly described as remote, anywhere, or work from home.")
+    team_keyword: str = Field(default="", description=(
+        "Best search term for the PRIMARY team this role sits on. "
+        "Use the abbreviation if one exists (e.g., 'GTM', 'RevOps', 'CS'). "
+        "For single-word teams use the word itself (e.g., 'Marketing', 'Engineering'). "
+        "For multi-word teams use the full phrase (e.g., 'Customer Support', 'Product Marketing'). "
+        "The team is determined by where this role SITS organizationally, not by suffix words "
+        "like 'Engineer' or 'Analyst' in the title. A 'GTM Engineer' sits on the GTM team, "
+        "not the Engineering team."
+    ))
+    team_keyword_2: str = Field(default="", description=(
+        "Second-best search variant for the primary team. "
+        "If team_keyword is an abbreviation, this is the expanded form (e.g., 'Go-to-Market' for 'GTM'). "
+        "If team_keyword is already a full word (e.g., 'Marketing'), repeat it here. "
+        "If team_keyword is a multi-word phrase (e.g., 'Customer Support'), put the individual words unjoined here (e.g., 'Customer Support' again — the search layer handles quoting)."
+    ))
+    has_abbreviation: bool = Field(default=False, description=(
+        "True if team_keyword is an abbreviation that has a longer expanded form "
+        "(e.g., GTM→Go-to-Market, RevOps→Revenue Operations, CS→Customer Success). "
+        "False if the team name has no standard abbreviation (e.g., Marketing, Engineering, AI)."
+    ))
+    role_inferred_team: str = Field(default="", description=(
+        "Fallback team name inferred purely from the role title, ignoring the rest of the JD. "
+        "Strip role suffixes (Engineer, Manager, Analyst, Specialist, etc.) and infer the team. "
+        "Examples: 'Forward Deployed Engineer' → 'Engineering', "
+        "'Growth Marketing Manager' → 'Growth Marketing', 'Agentic Operator' → 'AI'."
+    ))
 
 def parse_job_description(jd_text: str) -> JobDescriptionData:
     """
@@ -32,7 +58,25 @@ def parse_job_description(jd_text: str) -> JobDescriptionData:
     response = client.beta.chat.completions.parse(
         model="gpt-4o-mini",
         messages=[
-            {"role": "system", "content": "You are an elite technical recruiter and B2B sales strategist analyzing job descriptions. Extract highly accurate structured data. Pay special attention to implicit team challenges, strategic goals, niche tools, and cross-functional collaborations that can be used for highly targeted cold outreach."},
+            {"role": "system", "content": (
+                "You are an elite technical recruiter and B2B sales strategist analyzing job descriptions. "
+                "Extract highly accurate structured data. Pay special attention to implicit team challenges, "
+                "strategic goals, niche tools, and cross-functional collaborations.\n\n"
+                "TEAM EXTRACTION RULES (for team_keyword, team_keyword_2, has_abbreviation):\n"
+                "1. Find every mention of '{X} team' or 'team of {X}' in the JD.\n"
+                "2. Classify each as PRIMARY or CROSS_FUNCTIONAL:\n"
+                "   - PRIMARY signals: 'join our', 'part of the', 'sits within', 'reporting to the', "
+                "'about the', 'on the', 'hired into', 'building the', or the job title contains X.\n"
+                "   - CROSS_FUNCTIONAL signals: 'work with the', 'collaborate with', 'partner with', "
+                "'support the', 'interface with', 'across'.\n"
+                "3. The job title containing X is the STRONGEST primary signal. "
+                "A 'GTM Engineer' sits on the GTM team, not Engineering.\n"
+                "4. From the PRIMARY set, pick the one closest to the job title.\n"
+                "5. If no '{X} team' pattern exists, infer from the job title by stripping "
+                "suffixes like Engineer, Manager, Analyst, Specialist, Coordinator, Consultant.\n"
+                "6. For role_inferred_team: independently infer team from the role title alone, "
+                "as a fallback signal."
+            )},
             {"role": "user", "content": f"Parse the following Job Description:\n\n{jd_text}"}
         ],
         response_format=JobDescriptionData,
