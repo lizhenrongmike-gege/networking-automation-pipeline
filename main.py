@@ -129,6 +129,12 @@ def clean_company_url(url: str) -> str:
 
     return domain
 
+def _extract_company_domain(company_url: str) -> str:
+    if not company_url:
+        return ""
+    match = re.search(r'linkedin\.com/company/([^/]+)', company_url)
+    return match.group(1).rstrip('/') if match else ""
+
 def _detect_small_company(company: str, jd_text: str) -> bool:
     """Use LLM to predict if a company is small/startup (→ prefer LinkedIn search) or large/well-known (→ Google is fine).
     Returns True if the company is likely small/startup, False otherwise."""
@@ -194,8 +200,16 @@ def process_batch(xlsx_filepath: str):
     discoverer = ContactDiscoverer()
     enricher = EnrichmentRouter()
     email_gen = EmailGenerator()
-    scheduler = DraftScheduler()
+    if os.getenv("FILL_RATE_TEST"):
+        class _NoOpScheduler:
+            def create_draft(self, *a, **kw):
+                print("   [FILL_RATE_TEST] skipping Gmail draft creation.")
+                return None
+        scheduler = _NoOpScheduler()
+    else:
+        scheduler = DraftScheduler()
     researcher = PreEmailResearcher()
+    _target_company = os.getenv("FILL_RATE_COMPANY")
     
     # Ensure drafts directory exists to avoid cluttering the workspace
     os.makedirs("drafts", exist_ok=True)
@@ -215,6 +229,9 @@ def process_batch(xlsx_filepath: str):
             company_url = clean_company_url(raw_url)
             
             if not jd_text or not company:
+                continue
+            if _target_company and _target_company.lower() not in company.lower():
+                print(f"   [FILL_RATE_TEST] skipping {company} (want {_target_company}).")
                 continue
             
             print(f"\n=========================================")
@@ -280,7 +297,13 @@ def process_batch(xlsx_filepath: str):
                 f_mgr = pool.submit(_discover_with_tag, "HM",
                     discoverer.find_hiring_manager,
                     jd_data.company_name, jd_data.approximate_team_name,
-                    jd_data.domain_keywords, **_common)
+                    jd_data.domain_keywords,
+                    team_keyword=getattr(jd_data, 'team_keyword', ''),
+                    team_keyword_2=getattr(jd_data, 'team_keyword_2', ''),
+                    has_abbreviation=getattr(jd_data, 'has_abbreviation', False),
+                    role_inferred_team=getattr(jd_data, 'role_inferred_team', ''),
+                    company_domain=_extract_company_domain(company_url),
+                    **_common)
                 f_rec = pool.submit(_discover_with_tag, "REC",
                     discoverer.find_recruiter,
                     jd_data.company_name, jd_data.approximate_team_name,

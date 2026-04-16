@@ -227,3 +227,36 @@ def test_discover_hm_fires_r2_when_r1_insufficient(mock_route, mock_tavily, mock
     assert call_count["tavily"] == 2  # R1 + R2
     assert call_count["vertex"] >= 2  # R1 + R2 (and possibly R3)
     assert len(results) == 2
+
+
+@patch.object(ContactDiscoverer, "_discover_hm")
+@patch.object(ContactDiscoverer, "_find_verified_email", return_value=None)
+def test_find_hiring_manager_delegates_to_discover_hm(mock_email, mock_hm):
+    mock_hm.return_value = [
+        {"name": "Ben K", "linkedin_url": "https://www.linkedin.com/in/benk",
+         "first_name": "Ben", "last_name": "K", "title": "GTM", "company": "Klarity",
+         "city": "Unknown", "state": ""},
+    ]
+
+    discoverer = ContactDiscoverer()
+    results = discoverer.find_hiring_manager(
+        company="Klarity", team_name="GTM",
+        team_keyword="GTM", team_keyword_2="Go-to-Market",
+        has_abbreviation=True, role_inferred_team="GTM",
+        company_domain="klarityai",
+        location="San Francisco", company_url="",
+        max_contacts=15,
+    )
+
+    mock_hm.assert_called_once()
+    assert len(results) == 1
+    assert results[0]["name"] == "Ben K"
+
+
+def test_extract_company_domain():
+    from main import _extract_company_domain
+    assert _extract_company_domain("https://www.linkedin.com/company/klarityai/life/") == "klarityai"
+    assert _extract_company_domain("https://www.linkedin.com/company/bland-ai/") == "bland-ai"
+    assert _extract_company_domain("https://www.linkedin.com/company/abbott-/life/") == "abbott-"
+    assert _extract_company_domain("") == ""
+    assert _extract_company_domain("https://example.com") == ""

@@ -966,9 +966,19 @@ Profile text: {str(raw_content)[:2000]}"""
 
 
 
-    def find_hiring_manager(self, company: str, team_name: str, domain_keywords: Optional[List[str]] = None, prefer_linkedin: bool = False, location: str = "", is_remote: bool = False, company_url: str = "", max_contacts: int = 10) -> List[Dict]:
+    def find_hiring_manager(self, company: str, team_name: str, domain_keywords: Optional[List[str]] = None, prefer_linkedin: bool = False, location: str = "", is_remote: bool = False, company_url: str = "", max_contacts: int = 15, team_keyword: str = "", team_keyword_2: str = "", has_abbreviation: bool = False, role_inferred_team: str = "", company_domain: str = "") -> List[Dict]:
         _log(f"\n-> Discovering Hiring Managers for {team_name} at {company}...")
-        targets = self._discover_employees(company, f"Director of {team_name}", domain_keywords, prefer_linkedin=prefer_linkedin, location=location, is_remote=is_remote, company_url=company_url, max_contacts=max_contacts)
+        if team_keyword and company_domain:
+            targets = self._discover_hm(
+                company=company, team_keyword=team_keyword,
+                team_keyword_2=team_keyword_2 or team_keyword,
+                has_abbreviation=has_abbreviation,
+                role_inferred_team=role_inferred_team or team_keyword,
+                company_domain=company_domain, location=location,
+                company_url=company_url, max_contacts=max_contacts,
+            )
+        else:
+            targets = self._discover_employees(company, f"Director of {team_name}", domain_keywords, prefer_linkedin=prefer_linkedin, location=location, is_remote=is_remote, company_url=company_url, max_contacts=max_contacts)
         for t in targets:
             t["email"] = self._find_verified_email(t.get("first_name", ""), t.get("last_name", ""), company, company_url=company_url)
         return targets
