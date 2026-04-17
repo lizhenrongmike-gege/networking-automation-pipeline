@@ -323,49 +323,46 @@ class EnrichmentRouter:
         self._stats["snippet_only"] = {"success": 0, "fail": 0}
 
     def _auto_configure_routes(self) -> List[EnrichmentRoute]:
-        routes: List[EnrichmentRoute] = []
+        from apify_enricher import ApifyProfileRoute
+        from brightdata_enricher import BrightDataEnrichmentRoute
 
-        # Bright Data REST route (primary — no LinkedIn account needed)
-        if os.getenv("BRIGHTDATA_API_TOKEN"):
-            try:
-                from brightdata_enricher import BrightDataEnrichmentRoute
-                routes.append(BrightDataEnrichmentRoute())
-                print("   [EnrichmentRouter] BrightData REST route enabled.")
-            except ImportError:
-                print("   [EnrichmentRouter] brightdata_enricher not available, skipping.")
+        self._apify_route = ApifyProfileRoute()
+        self._brightdata_route = BrightDataEnrichmentRoute()
+        routes: List[EnrichmentRoute] = []  # legacy list; empty unless ENABLE_LEGACY_ROUTES=true
 
-        # Bright Data MCP route (parallel — same token, richer data potential)
-        if os.getenv("BRIGHTDATA_API_TOKEN"):
-            try:
-                from brightdata_mcp_enricher import BrightDataMCPEnrichmentRoute
-                routes.append(BrightDataMCPEnrichmentRoute())
-                print("   [EnrichmentRouter] BrightData MCP route enabled.")
-            except ImportError:
-                print("   [EnrichmentRouter] brightdata_mcp_enricher not available, skipping.")
+        if os.getenv("ENABLE_LEGACY_ROUTES", "false").lower() == "true":
+            # Bright Data MCP route (parallel — same token, richer data potential)
+            if os.getenv("BRIGHTDATA_API_TOKEN"):
+                try:
+                    from brightdata_mcp_enricher import BrightDataMCPEnrichmentRoute
+                    routes.append(BrightDataMCPEnrichmentRoute())
+                    print("   [EnrichmentRouter] BrightData MCP route enabled.")
+                except ImportError:
+                    print("   [EnrichmentRouter] brightdata_mcp_enricher not available, skipping.")
 
-        # MCP route (requires LinkedIn account + MCP server)
-        if is_route_enabled("linkedin_mcp"):
-            try:
-                from linkedin_enricher import MCPEnrichmentRoute
-                routes.append(MCPEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] linkedin_enricher not available, skipping.")
+            # MCP route (requires LinkedIn account + MCP server)
+            if is_route_enabled("linkedin_mcp"):
+                try:
+                    from linkedin_enricher import MCPEnrichmentRoute
+                    routes.append(MCPEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] linkedin_enricher not available, skipping.")
 
-        # Voyager route (requires LINKEDIN_EMAIL)
-        if os.getenv("LINKEDIN_EMAIL"):
-            try:
-                from voyager_enricher import VoyagerEnrichmentRoute
-                routes.append(VoyagerEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] voyager_enricher not available, skipping.")
+            # Voyager route (requires LINKEDIN_EMAIL)
+            if os.getenv("LINKEDIN_EMAIL"):
+                try:
+                    from voyager_enricher import VoyagerEnrichmentRoute
+                    routes.append(VoyagerEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] voyager_enricher not available, skipping.")
 
-        # Paid API route (requires PAID_ENRICHMENT_API_KEY)
-        if os.getenv("PAID_ENRICHMENT_API_KEY"):
-            try:
-                from paid_api_enricher import PaidAPIEnrichmentRoute
-                routes.append(PaidAPIEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] paid_api_enricher not available, skipping.")
+            # Paid API route (requires PAID_ENRICHMENT_API_KEY)
+            if os.getenv("PAID_ENRICHMENT_API_KEY"):
+                try:
+                    from paid_api_enricher import PaidAPIEnrichmentRoute
+                    routes.append(PaidAPIEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] paid_api_enricher not available, skipping.")
 
         return routes
 
@@ -404,6 +401,61 @@ class EnrichmentRouter:
             # failure already recorded inside enrich_one
 
         return {}, "snippet_only"
+
+    def _enrich_split(self, contact: Dict, *, target_company: str, target_slug: str,
+                      company_url: str) -> Tuple[Optional[Dict], str]:
+        """Split enrichment: apify profile (required) + brightdata posts (optional)."""
+        from enrichment_gates import gate_company_match, gate_bc_alumni, gate_hm_seniority
+
+        profile = self._apify_route.enrich_one(contact)
+        if not profile:
+            return None, "apify_failed"
+
+        merged = dict(profile)
+        merged["_filtered_out"] = False
+
+        # Gate A — company match
+        preview = {**contact, **profile}
+        result_a = gate_company_match(preview, target_company=target_company,
+                                      target_slug=target_slug, company_url=company_url)
+        if not result_a["passed"]:
+            merged["_filtered_out"] = True
+            merged["_filter_reason"] = result_a["reason"]
+            return merged, "apify_only_filtered"
+        if result_a["reason"] == "concurrent":
+            merged["current_company"] = result_a.get("enriched_company", merged.get("current_company"))
+            merged["current_title"] = result_a.get("enriched_title", merged.get("current_title"))
+
+        # Gate B — BC alumni (only for bc_alumni persona)
+        if contact.get("persona") == "bc_alumni":
+            result_b = gate_bc_alumni(profile)
+            if not result_b["passed"]:
+                merged["_filtered_out"] = True
+                merged["_filter_reason"] = result_b["reason"]
+                return merged, "apify_only_filtered"
+
+        # Gate C — HM seniority (only for hiring_manager persona)
+        if contact.get("persona") == "hiring_manager":
+            result_c = gate_hm_seniority(profile)
+            merged["seniority_signals"] = result_c.get("signals", [])
+            if not result_c["passed"]:
+                merged["persona"] = result_c["demote_to"]
+                merged["_demoted_from"] = "hiring_manager"
+
+        # Step 3: BrightData posts (optional)
+        if os.getenv("ENABLE_POSTS_ENRICHMENT", "true").lower() == "true":
+            posts = self._brightdata_route.fetch_posts(contact)
+            if posts:
+                merged["recent_activity"] = posts.get("recent_activity", "")
+                merged["post_items"] = posts.get("post_items", [])
+            else:
+                merged["recent_activity"] = ""
+                merged["post_items"] = []
+        else:
+            merged["recent_activity"] = ""
+            merged["post_items"] = []
+
+        return merged, "split"
 
     def enrich_contacts(self, contacts: List[Dict]) -> List[Dict]:
         """Enrich a list of contacts using parallel requests."""
