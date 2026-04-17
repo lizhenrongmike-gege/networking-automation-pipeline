@@ -57,3 +57,55 @@ def test_gate_company_match_all_fail_drops():
     result = gate_company_match(contact, target_company="Klarity", target_slug="klarityai", company_url="")
     assert result["passed"] is False
     assert "company_mismatch" in result["reason"]
+
+
+from enrichment_gates import gate_bc_alumni, gate_hm_seniority
+
+
+def test_gate_bc_alumni_pass():
+    contact = {"education": [{"schoolName": "Boston College"}]}
+    assert gate_bc_alumni(contact)["passed"] is True
+
+
+def test_gate_bc_alumni_high_school_excluded():
+    contact = {"education": [{"schoolName": "Boston College High School"}]}
+    assert gate_bc_alumni(contact)["passed"] is False
+
+
+def test_gate_bc_alumni_no_education():
+    contact = {"education": []}
+    assert gate_bc_alumni(contact)["passed"] is False
+
+
+def test_gate_hm_seniority_director_passes():
+    contact = {"headline": "Director of GTM Ops", "about": "", "experience": [{"title": "Director of GTM"}]}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is True
+    assert "director" in r["signals"]
+
+
+def test_gate_hm_seniority_vp_passes():
+    contact = {"headline": "VP, Revenue", "about": "", "experience": [{"title": "VP Revenue"}]}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is True
+    assert "vp" in r["signals"]
+
+
+def test_gate_hm_seniority_senior_alone_demotes():
+    contact = {"headline": "Senior Software Engineer", "about": "", "experience": [{"title": "Senior Software Engineer"}]}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is False
+    assert r["demote_to"] == "senior_ic"
+
+
+def test_gate_hm_seniority_gtm_engineer_demotes():
+    contact = {"headline": "GTM Engineer", "about": "I build things", "experience": [{"title": "GTM Engineer"}]}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is False
+
+
+def test_gate_hm_seniority_senior_director_passes():
+    contact = {"headline": "Senior Director, Product", "about": "", "experience": [{"title": "Sr Director"}]}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is True
+    assert "senior director" in r["signals"]

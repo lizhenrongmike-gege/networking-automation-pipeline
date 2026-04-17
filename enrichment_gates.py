@@ -55,3 +55,43 @@ def gate_company_match(
             }
 
     return {"passed": False, "reason": f"company_mismatch:{cur_company}"}
+
+
+import re
+
+_HM_PATTERN = re.compile(
+    r"\b(senior director|senior manager|vice president|co-founder|"
+    r"head|vp|director|manager|lead|chief|founder|owner|principal|president)\b",
+    re.IGNORECASE,
+)
+
+
+def gate_bc_alumni(contact: Dict) -> Dict:
+    """True when any education entry matches Boston College (not the high school)."""
+    for e in contact.get("education") or []:
+        name = (e.get("schoolName") or e.get("title") or "").lower()
+        if "boston college high school" in name:
+            continue
+        if "boston college" in name:
+            return {"passed": True, "reason": "bc_match"}
+    return {"passed": False, "reason": "no_bc_education"}
+
+
+def gate_hm_seniority(contact: Dict) -> Dict:
+    """Verify a hiring_manager persona actually has seniority signals.
+
+    On fail, returns demote_to='senior_ic' rather than dropping — the contact
+    is still useful, just at a different outreach tier.
+    """
+    exp = contact.get("experience") or []
+    exp_title = exp[0].get("title") if exp else ""
+    haystack = " ".join([
+        contact.get("headline") or "",
+        contact.get("about") or "",
+        exp_title or "",
+    ]).lower()
+    matches = _HM_PATTERN.findall(haystack)
+    signals = sorted({m.lower() for m in matches})
+    if signals:
+        return {"passed": True, "signals": signals}
+    return {"passed": False, "demote_to": "senior_ic", "signals": []}
