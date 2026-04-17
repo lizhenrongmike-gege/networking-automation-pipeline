@@ -76,7 +76,46 @@ class ApifyProfileRoute(EnrichmentRoute):
         return self._normalize(raw)
 
     def _fetch_profile(self, canonical_url: str) -> Dict:
-        raise NotImplementedError  # Task 4
+        start = requests.post(
+            f"{_BASE_URL}/acts/{self._actor}/runs",
+            params={"token": self._token},
+            json={"profileScraperMode": "Full", "queries": [canonical_url], "maxItems": 1},
+            timeout=30,
+        )
+        start.raise_for_status()
+        data = start.json().get("data") or {}
+        run_id = data.get("id")
+        ds_id = data.get("defaultDatasetId")
+        if not run_id or not ds_id:
+            return {}
+
+        deadline = time.time() + _POLL_TIMEOUT
+        while time.time() < deadline:
+            status_resp = requests.get(
+                f"{_BASE_URL}/actor-runs/{run_id}",
+                params={"token": self._token},
+                timeout=15,
+            )
+            status_resp.raise_for_status()
+            status = (status_resp.json().get("data") or {}).get("status", "")
+            if status == "SUCCEEDED":
+                break
+            if status in ("FAILED", "ABORTED", "TIMED-OUT"):
+                return {}
+            time.sleep(_POLL_INTERVAL)
+        else:
+            return {}
+
+        items = requests.get(
+            f"{_BASE_URL}/datasets/{ds_id}/items",
+            params={"token": self._token, "format": "json", "limit": 1},
+            timeout=30,
+        )
+        items.raise_for_status()
+        payload = items.json()
+        if isinstance(payload, list) and payload:
+            return payload[0]
+        return {}
 
     def _normalize(self, raw: Dict) -> Dict:
         first = (raw.get("firstName") or "").strip()

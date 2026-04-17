@@ -68,3 +68,32 @@ def test_normalize_no_bc():
     out = route._normalize(data)
     assert out["is_boston_college_alum"] is False
     assert "Stanford University" in out["schools"]
+
+
+from unittest.mock import patch, MagicMock
+
+
+@patch("apify_enricher.requests.get")
+@patch("apify_enricher.requests.post")
+def test_enrich_one_live_flow(mock_post, mock_get):
+    # 1) POST /acts/.../runs — start run
+    mock_post.return_value = MagicMock(status_code=201, json=lambda: {
+        "data": {"id": "RUN123", "defaultDatasetId": "DS456"}
+    })
+    mock_post.return_value.raise_for_status = lambda: None
+
+    # 2) GET /actor-runs/RUN123 — status SUCCEEDED
+    # 3) GET /datasets/DS456/items — return list with one profile
+    status_resp = MagicMock(status_code=200, json=lambda: {"data": {"status": "SUCCEEDED"}})
+    status_resp.raise_for_status = lambda: None
+    items_resp = MagicMock(status_code=200, json=lambda: [_SAMPLE])
+    items_resp.raise_for_status = lambda: None
+    mock_get.side_effect = [status_resp, items_resp]
+
+    with patch.dict("os.environ", {"APIFY_API_TOKEN": "fake-token"}):
+        route = ApifyProfileRoute()
+        out = route.enrich_one({"linkedin_url": "https://www.linkedin.com/in/alexis-caesar/"})
+
+    assert out is not None
+    assert out["full_name"] == "Alexis Caesar"
+    assert out["current_company_slug"] == "bland-ai"
