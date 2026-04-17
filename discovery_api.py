@@ -105,6 +105,7 @@ def _normalize_linkedin_url(url: str) -> str:
     return url
 
 
+_TAVILY_HM_SENIORITY = "(Director OR Manager OR Head OR Lead)"
 _TAVILY_SENIORITY = "(Director OR VP OR Head OR Lead OR Manager OR Officer OR Senior OR Specialist)"
 _VERTEX_SENIORITY = "(Director OR VP OR Head OR Lead)"
 
@@ -119,7 +120,7 @@ def _build_hm_queries(
     location: str,
 ) -> Dict[str, str]:
     loc = f'"{location}"' if location else ""
-    domain_anchor = f'"{company_domain}" OR "{company_name}"' if company_domain else f'"{company_name}"'
+    domain_q = f'"{company_domain}"' if company_domain else f'"{company_name}"'
 
     is_multiword = " " in team_keyword and not has_abbreviation
 
@@ -132,7 +133,7 @@ def _build_hm_queries(
         tk_r2_vertex = f'"{team_keyword_2}"'
 
     return {
-        "tavily_r1": f'site:linkedin.com/in/ {tk_r1} {_TAVILY_SENIORITY} {domain_anchor} {loc}'.strip(),
+        "tavily_r1": f'{tk_r1} {_TAVILY_HM_SENIORITY} {domain_q} {loc}'.strip(),
         "vertex_r1": f'{tk_r1} {company_name} {location} {_VERTEX_SENIORITY}'.strip(),
         "tavily_r2": f'site:linkedin.com/in/ {tk_r2_tavily} "{company_name}" {loc} "Currently" -Past -Former -Previous'.strip(),
         "vertex_r2": f'{tk_r2_vertex} {company_name} {location}'.strip(),
@@ -735,6 +736,8 @@ Profile text: {str(raw_content)[:2000]}"""
             "query": query,
             "max_results": max_results,
             "include_raw_content": True,
+            "include_domains": ["linkedin.com"],
+            "search_depth": "advanced",
         }
         results = []
         seen_urls = set()

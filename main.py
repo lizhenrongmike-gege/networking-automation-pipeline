@@ -302,7 +302,7 @@ def process_batch(xlsx_filepath: str):
                     team_keyword_2=getattr(jd_data, 'team_keyword_2', ''),
                     has_abbreviation=getattr(jd_data, 'has_abbreviation', False),
                     role_inferred_team=getattr(jd_data, 'role_inferred_team', ''),
-                    company_domain=_extract_company_domain(company_url),
+                    company_domain=_extract_company_domain(raw_url),
                     **_common)
                 f_rec = pool.submit(_discover_with_tag, "REC",
                     discoverer.find_recruiter,

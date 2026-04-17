@@ -63,7 +63,8 @@ def test_build_hm_queries_with_abbreviation():
     assert "GTM" in queries["tavily_r1"]
     assert '"klarityai"' in queries["tavily_r1"]
     assert "San Francisco" in queries["tavily_r1"]
-    assert "Director OR VP OR Head OR Lead OR Manager OR Officer OR Senior OR Specialist" in queries["tavily_r1"]
+    assert "Director OR Manager OR Head OR Lead" in queries["tavily_r1"]
+    assert "site:" not in queries["tavily_r1"]  # no site: in query — use include_domains param instead
     assert "Director OR VP OR Head OR Lead" in queries["vertex_r1"]
     assert "Klarity" in queries["vertex_r1"]
     assert "tavily_r2" in queries

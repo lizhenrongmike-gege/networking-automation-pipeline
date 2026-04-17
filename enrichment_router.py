@@ -23,6 +23,43 @@ from datetime import date
 from typing import Dict, List, Optional, Tuple
 
 _QUOTA_PATH = os.path.join(os.path.dirname(__file__), "data", "quota_state.json")
+_FILL_LOG_PATH = os.getenv(
+    "FILL_RATE_LOG_PATH",
+    os.path.join(os.path.dirname(__file__), "data", "enrichment_fill_log.jsonl"),
+)
+
+
+def _log_fill_rate(contact: dict, route: str) -> None:
+    """Append a one-line JSON record for each enriched contact so we can
+    measure field population rates after a run. No-op if FILL_RATE_TEST unset."""
+    if not os.getenv("FILL_RATE_TEST"):
+        return
+    try:
+        about = contact.get("about") or ""
+        activity = contact.get("recent_activity") or ""
+        exp = contact.get("enrichment_text") or ""
+        schools = contact.get("schools") or []
+        record = {
+            "name": contact.get("name"),
+            "persona": contact.get("persona"),
+            "route": route,
+            "has_headline": bool(contact.get("headline")),
+            "has_about": bool(about),
+            "has_recent_activity": bool(activity),
+            "has_experience_summary": bool(exp),
+            "has_schools": bool(schools),
+            "headline_len": len(contact.get("headline") or ""),
+            "about_len": len(about),
+            "activity_len": len(activity),
+            "exp_len": len(exp),
+            "schools_count": len(schools),
+            "is_bc_alum": bool(contact.get("is_boston_college_alum")),
+        }
+        os.makedirs(os.path.dirname(_FILL_LOG_PATH), exist_ok=True)
+        with open(_FILL_LOG_PATH, "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except Exception as _e:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +440,7 @@ class EnrichmentRouter:
                 contact["recent_activity"] = result.get("recent_activity", "")
                 contact["_enriched"] = True
                 contact["_enriched_by"] = used_route
+                _log_fill_rate(contact, used_route)
                 enriched_total += 1
                 self._stats[used_route]["success"] += 1
                 headline_short = (contact.get('headline') or '')[:60]
