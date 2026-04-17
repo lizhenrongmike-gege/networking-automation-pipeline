@@ -198,6 +198,32 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
         print(f"   [BrightData] Timed out waiting for snapshot {snapshot_id}")
         return None
 
+    def fetch_posts(self, contact: Dict) -> Optional[Dict]:
+        """Posts-only fetch. Returns {"post_items": [...], "recent_activity": str} or None on failure."""
+        url = contact.get("linkedin_url", "")
+        username = _extract_linkedin_username(url)
+        if not username:
+            return None
+        canonical = f"https://www.linkedin.com/in/{username}"
+        try:
+            snap_id = self._trigger_snapshot(canonical)
+            if not snap_id:
+                self._circuit_breaker.record_failure()
+                return None
+            raw = self._poll_snapshot(snap_id)
+        except Exception as e:
+            self._circuit_breaker.record_failure()
+            print(f"   [brightdata posts] {username}: {e}")
+            return None
+        if not raw:
+            self._circuit_breaker.record_failure()
+            return None
+        self._circuit_breaker.record_success()
+        self._rate_limiter.record_use()
+        self._quota.record_use()
+        activity = raw.get("activity") or []
+        return self._filter_posts(activity)
+
     def _filter_posts(self, activity: List[Dict]) -> Dict:
         """Filter activity to recent originals/own-reshares.
 
