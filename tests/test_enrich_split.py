@@ -75,3 +75,25 @@ def test_enrich_split_posts_disabled():
         merged, route_name = router._enrich_split(contact, target_company="Bland", target_slug="bland-ai", company_url="")
     assert merged["recent_activity"] == ""
     router._brightdata_route.fetch_posts.assert_not_called()
+
+
+def test_enrich_contacts_uses_split(monkeypatch):
+    router = EnrichmentRouter.__new__(EnrichmentRouter)
+    router._apify_route = MagicMock()
+    router._brightdata_route = MagicMock()
+    router._routes = []
+    router._snippet_only = None
+    router._round_robin_idx = -1
+    router._stats = {"apify_profile": {"success": 0, "fail": 0}, "brightdata": {"success": 0, "fail": 0}, "snippet_only": {"success": 0, "fail": 0}, "split": {"success": 0, "fail": 0}, "apify_failed": {"success": 0, "fail": 0}, "apify_only_filtered": {"success": 0, "fail": 0}}
+
+    calls = []
+    def fake_split(contact, *, target_company, target_slug, company_url):
+        calls.append((contact["linkedin_url"], target_company, target_slug))
+        return ({"full_name": "X Y", "_filtered_out": False, "current_company": target_company}, "split")
+    router._enrich_split = fake_split
+
+    contacts = [{"linkedin_url": "https://www.linkedin.com/in/x/", "persona": "hiring_manager"}]
+    out = router.enrich_contacts(contacts, target_company="Klarity", target_slug="klarityai", company_url="https://www.linkedin.com/company/klarityai/")
+    assert calls == [("https://www.linkedin.com/in/x/", "Klarity", "klarityai")]
+    assert out[0]["_enriched"] is True
+    assert out[0]["_enriched_by"] == "split"

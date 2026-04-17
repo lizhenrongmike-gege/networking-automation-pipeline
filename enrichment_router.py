@@ -457,15 +457,25 @@ class EnrichmentRouter:
 
         return merged, "split"
 
-    def enrich_contacts(self, contacts: List[Dict]) -> List[Dict]:
-        """Enrich a list of contacts using parallel requests."""
+    def enrich_contacts(self, contacts: List[Dict], *, target_company: str = "",
+                        target_slug: str = "", company_url: str = "") -> List[Dict]:
+        """Enrich a list of contacts using the split pipeline.
+
+        target_company / target_slug / company_url are required for the validation gates.
+        Defaults keep tests/legacy callers working but in prod they must be supplied.
+        """
         enriched_total = 0
 
         def _enrich_one_contact(contact):
             url = contact.get("linkedin_url", "")
             if not _extract_linkedin_username(url):
                 return None
-            result, used_route = self._enrich_with_fallback(contact)
+            result, used_route = self._enrich_split(
+                contact,
+                target_company=target_company,
+                target_slug=target_slug,
+                company_url=company_url,
+            )
             return (contact, result, used_route)
 
         with ThreadPoolExecutor(max_workers=5) as pool:
@@ -476,32 +486,37 @@ class EnrichmentRouter:
             if outcome is None:
                 continue
             contact, result, used_route = outcome
+            if result is None:
+                self._stats.setdefault(used_route, {"success": 0, "fail": 0})["fail"] += 1
+                continue
 
-            if result:
-                contact["name"] = result.get("full_name") or contact.get("name")
-                contact["first_name"] = result.get("first_name") or contact.get("first_name", "")
-                contact["last_name"] = result.get("last_name") or contact.get("last_name", "")
-                contact["enriched_title"] = result.get("current_title", "")
-                contact["enriched_company"] = result.get("current_company", "")
-                contact["headline"] = result.get("headline", "")
-                contact["about"] = result.get("about", "")
-                contact["city"] = result.get("location") or contact.get("city", "")
-                contact["schools"] = result.get("schools", [])
-                contact["is_boston_college_alum"] = result.get("is_boston_college_alum", False)
-                contact["enrichment_text"] = result.get("experience_summary", "")
-                contact["recent_activity"] = result.get("recent_activity", "")
-                contact["_enriched"] = True
-                contact["_enriched_by"] = used_route
-                _log_fill_rate(contact, used_route)
-                enriched_total += 1
-                self._stats[used_route]["success"] += 1
-                headline_short = (contact.get('headline') or '')[:60]
-                print(f"   [Enriched/{used_route}] {contact.get('name')} — "
-                      f"{contact.get('enriched_title')} at {contact.get('enriched_company')} | "
-                      f"{contact.get('city')} | Schools: {', '.join(contact.get('schools', [])) or 'N/A'}"
-                      f"{' | Headline: ' + headline_short if headline_short else ''}")
-            else:
-                self._stats["snippet_only"]["success"] += 1
+            self._stats.setdefault(used_route, {"success": 0, "fail": 0})["success"] += 1
+            contact["name"] = result.get("full_name") or contact.get("name")
+            contact["first_name"] = result.get("first_name") or contact.get("first_name", "")
+            contact["last_name"] = result.get("last_name") or contact.get("last_name", "")
+            contact["enriched_title"] = result.get("current_title", "")
+            contact["enriched_company"] = result.get("current_company", "")
+            contact["current_company_slug"] = result.get("current_company_slug", "")
+            contact["headline"] = result.get("headline", "")
+            contact["about"] = result.get("about", "")
+            contact["city"] = result.get("location") or contact.get("city", "")
+            contact["schools"] = result.get("schools", [])
+            contact["is_boston_college_alum"] = result.get("is_boston_college_alum", False)
+            contact["enrichment_text"] = result.get("experience_summary", "")
+            contact["recent_activity"] = result.get("recent_activity", "")
+            contact["post_items"] = result.get("post_items", [])
+            contact["seniority_signals"] = result.get("seniority_signals", [])
+            contact["_enriched"] = True
+            contact["_enriched_by"] = used_route
+            if result.get("persona"):
+                contact["persona"] = result["persona"]
+            if result.get("_demoted_from"):
+                contact["_demoted_from"] = result["_demoted_from"]
+            if result.get("_filtered_out"):
+                contact["_filtered_out"] = True
+                contact["_filter_reason"] = result.get("_filter_reason", "")
+            _log_fill_rate(contact, used_route)
+            enriched_total += 1
 
         self._print_summary(len(contacts), enriched_total)
         return contacts

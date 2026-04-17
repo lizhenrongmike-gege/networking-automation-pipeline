@@ -174,23 +174,11 @@ def _discover_with_tag(tag, fn, *args, **kwargs):
 
 
 def _apply_enrichment_filter(contacts, company, company_url):
-    """Mark contacts as _filtered_out if they fail company-match or alumni checks."""
+    """Respect _filtered_out set by the enrichment gates."""
     for t in contacts:
-        if not t.get("_enriched"):
-            continue
-        if t.get("persona") == "bc_alumni" and not t.get("is_boston_college_alum"):
-            print(f"   [Enrichment Filter] {t.get('name')} is NOT a BC alum "
-                  f"(schools: {', '.join(t.get('schools', []))}). Removing.")
-            t["_filtered_out"] = True
-            continue
-        enriched_co = t.get("enriched_company") or ""
-        if enriched_co and not _company_matches(enriched_co, company, company_url):
-            print(f"   [Enrichment Filter] {t.get('name')} works at "
-                  f"'{enriched_co}', not '{company}'. Removing.")
-            t["_filtered_out"] = True
-        elif not enriched_co and t.get("persona") != "bc_alumni":
-            print(f"   [Enrichment Filter] {t.get('name')} has no company in profile. Removing.")
-            t["_filtered_out"] = True
+        if t.get("_filtered_out"):
+            reason = t.get("_filter_reason") or "gate_rejected"
+            print(f"   [Enrichment Filter] {t.get('name')} removed: {reason}")
     return contacts
 
 
@@ -398,7 +386,13 @@ def process_batch(xlsx_filepath: str):
             # Stage 1.5: Enrich contacts with full LinkedIn profile data
             if all_targets:
                 print("\n[2.5/4] Enriching contacts via LinkedIn API...")
-                all_targets = enricher.enrich_contacts(all_targets)
+                target_slug = _extract_company_domain(company_url)
+                all_targets = enricher.enrich_contacts(
+                    all_targets,
+                    target_company=company,
+                    target_slug=target_slug,
+                    company_url=company_url,
+                )
 
                 # Post-enrichment verification using full profile data
                 contacts_before_filter = list(all_targets)
@@ -442,7 +436,12 @@ def process_batch(xlsx_filepath: str):
                         break
 
                     print(f"\n   [Backfill Round {backfill_round+1}] Enriching {len(replacements)} replacement contacts...")
-                    replacements = enricher.enrich_contacts(replacements)
+                    replacements = enricher.enrich_contacts(
+                        replacements,
+                        target_company=company,
+                        target_slug=target_slug,
+                        company_url=company_url,
+                    )
 
                     _apply_enrichment_filter(replacements, company, company_url)
                     before_bf = len(replacements)
