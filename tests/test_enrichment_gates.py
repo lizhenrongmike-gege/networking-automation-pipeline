@@ -116,3 +116,68 @@ def test_gate_hm_seniority_senior_director_passes():
     r = gate_hm_seniority(contact)
     assert r["passed"] is True
     assert "senior director" in r["signals"]
+
+
+from enrichment_gates import detect_active_hiring_signal
+
+
+def test_detect_hiring_signal_from_post_title():
+    contact = {
+        "post_items": [
+            {"id": "7312345678901234567",
+             "title": "We're hiring a Founding Solutions Engineer — DM me if you've shipped AI in B2B SaaS.",
+             "ts_iso": "2026-04-02T14:31:12+00:00"},
+        ],
+        "headline": "CEO at Klarity",
+    }
+    result = detect_active_hiring_signal(contact)
+    assert result is not None
+    assert result["post_id"] == "7312345678901234567"
+    assert result["source"] == "post"
+
+
+def test_detect_hiring_signal_newest_post_wins():
+    contact = {
+        "post_items": [
+            {"id": "1", "title": "now hiring a Staff MLE", "ts_iso": "2026-03-15T00:00:00+00:00"},
+            {"id": "2", "title": "looking for an SE", "ts_iso": "2026-04-10T00:00:00+00:00"},
+        ],
+        "headline": "CEO",
+    }
+    result = detect_active_hiring_signal(contact)
+    assert result["post_id"] == "2"
+
+
+def test_detect_hiring_signal_headline_fallback():
+    contact = {
+        "post_items": [{"id": "1", "title": "Reflections on our Q1", "ts_iso": "2026-03-15T00:00:00+00:00"}],
+        "headline": "CEO — we're hiring across GTM",
+    }
+    result = detect_active_hiring_signal(contact)
+    assert result["source"] == "headline"
+    assert result["post_id"] == ""
+    assert result["post_ts_iso"] == ""
+
+
+def test_detect_hiring_signal_false_positive_rejected():
+    # "congrats to team on hiring" is hiring-adjacent but not first-person.
+    contact = {
+        "post_items": [{"id": "1", "title": "Big congrats to the team on hiring 10 new engineers this quarter!",
+                        "ts_iso": "2026-04-01T00:00:00+00:00"}],
+        "headline": "CEO at Klarity",
+    }
+    result = detect_active_hiring_signal(contact)
+    assert result is None
+
+
+def test_detect_hiring_signal_no_match_returns_none():
+    contact = {
+        "post_items": [{"id": "1", "title": "Shipped a new agent framework today", "ts_iso": "2026-04-01T00:00:00+00:00"}],
+        "headline": "CEO at Klarity",
+    }
+    assert detect_active_hiring_signal(contact) is None
+
+
+def test_detect_hiring_signal_empty_contact():
+    assert detect_active_hiring_signal({}) is None
+    assert detect_active_hiring_signal({"post_items": [], "headline": ""}) is None

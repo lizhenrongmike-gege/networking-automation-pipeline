@@ -99,3 +99,55 @@ def gate_hm_seniority(contact: Dict) -> Dict:
     if signals:
         return {"passed": True, "signals": signals}
     return {"passed": False, "demote_to": "senior_ic", "signals": []}
+
+
+_HIRING_SIGNAL_PATTERN = re.compile(
+    r"\b("
+    r"we'?re\s+hiring"
+    r"|now\s+hiring"
+    r"|i'?m\s+hiring"
+    r"|join\s+(?:our|my|the)\s+team"
+    r"|open\s+role"
+    r"|apply\s+(?:here|now)"
+    r"|looking\s+for\s+(?:a|an)\s+\w+"
+    r"|seeking\s+(?:a|an)\s+\w+"
+    r"|come\s+work\s+with"
+    r"|DM\s+me\s+if"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def detect_active_hiring_signal(contact: Dict) -> Optional[Dict]:
+    """Scan post_items and headline for first-person hiring language.
+
+    Returns {post_id, post_title_excerpt, post_ts_iso, source} or None.
+    Post matches take priority; among posts the newest by ts_iso wins.
+    Headline fallback only when no post matches.
+    """
+    post_matches = []
+    for item in (contact.get("post_items") or []):
+        title = item.get("title") or ""
+        if _HIRING_SIGNAL_PATTERN.search(title):
+            post_matches.append(item)
+
+    if post_matches:
+        post_matches.sort(key=lambda x: x.get("ts_iso", ""), reverse=True)
+        winner = post_matches[0]
+        return {
+            "post_id": str(winner.get("id") or ""),
+            "post_title_excerpt": (winner.get("title") or "")[:200],
+            "post_ts_iso": winner.get("ts_iso") or "",
+            "source": "post",
+        }
+
+    headline = contact.get("headline") or ""
+    if headline and _HIRING_SIGNAL_PATTERN.search(headline):
+        return {
+            "post_id": "",
+            "post_title_excerpt": headline[:200],
+            "post_ts_iso": "",
+            "source": "headline",
+        }
+
+    return None
