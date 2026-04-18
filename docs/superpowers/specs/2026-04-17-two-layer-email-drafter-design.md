@@ -340,6 +340,23 @@ _BANNED_PHRASES = [
     # ... extended in implementation
 ]
 
+# Shared voice/style rules appended to every Layer 2 system prompt.
+# The goal is to fix the tone across all personas/flavors so the LLM
+# does not drift into "machine-feel" prose. Designed to be edited by
+# the operator without touching code or per-persona prompts.
+_VOICE_RULES = """
+Voice:
+- Spartan and laconic. Short sentences. Cut adverbs. No padding clauses.
+- Use company short-forms: "Klarity" not "Klarity AI Inc"; "Stripe" not "Stripe Inc".
+- Use location short-forms: "San Fran" not "San Francisco Bay Area"; "NYC" not "New York, NY".
+- Reference small, non-obvious specifics from their post/about — a particular
+  phrase, framing, or decision they made. Never "love what you're building"
+  or "love your take on X".
+- Hedging is fine: "or at least I'm guessing that's why..." beats false certainty.
+- Do not use any of these openers: "I came across your profile",
+  "Hope this email finds you well", "I'd love to be considered for any roles".
+"""
+
 _LAYER1_SYSTEM_PROMPT = """..."""
 
 _LAYER2_SYSTEM_PROMPTS = {
@@ -353,12 +370,13 @@ _LAYER2_SYSTEM_PROMPTS = {
 }
 ```
 
-Dispatch in `compose_email` is a single line:
+Dispatch in `compose_email` concatenates the per-persona prompt with the shared voice rules:
+
 ```python
-system = _LAYER2_SYSTEM_PROMPTS[persona][flavor]
+system = _LAYER2_SYSTEM_PROMPTS[persona][flavor] + "\n\n" + _VOICE_RULES
 ```
 
-Each prompt is independently editable without touching code.
+Each prompt is independently editable without touching code. `_VOICE_RULES` is the single knob for cross-persona tone changes.
 
 ### 6.6 Inputs
 
@@ -471,3 +489,10 @@ Scan all four slots for any phrase in `_BANNED_PHRASES`. If found:
 - Bundle caching across runs: revisit when follow-ups land.
 - Extending two-layer path to `senior_ic` / `bridge_contact` / `bc_alumni`: revisit after HM + recruiter numbers are in.
 - Model swap mechanism: env-var-driven today; consider per-layer config in `route_config.py` if we start mixing tiers.
+- **Skeleton-fill upgrade for the icebreaker slot.** Today's design has the
+  LLM writing the icebreaker (20–35 words) within `_VOICE_RULES`. A tighter
+  guarantee is a per-flavor sentence skeleton with inline named variables,
+  e.g. `"Saw your post about hiring {role_short} — the line about {specific_detail} lines up with {duration} I just spent at {my_company} on {topic_overlap}."`
+  — LLM outputs only the variable values, assembly is deterministic. Fixes
+  cadence drift across emails and makes the voice editable as a single string.
+  Revisit once we have a batch of real Layer 2 outputs to diff for drift.
