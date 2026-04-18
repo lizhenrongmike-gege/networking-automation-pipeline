@@ -405,7 +405,12 @@ class EnrichmentRouter:
     def _enrich_split(self, contact: Dict, *, target_company: str, target_slug: str,
                       company_url: str) -> Tuple[Optional[Dict], str]:
         """Split enrichment: apify profile (required) + brightdata posts (optional)."""
-        from enrichment_gates import gate_company_match, gate_bc_alumni, gate_hm_seniority
+        from enrichment_gates import (
+            gate_company_match,
+            gate_bc_alumni,
+            gate_hm_seniority,
+            detect_active_hiring_signal,
+        )
 
         profile = self._apify_route.enrich_one(contact)
         if not profile:
@@ -454,6 +459,11 @@ class EnrichmentRouter:
         else:
             merged["recent_activity"] = ""
             merged["post_items"] = []
+
+        # Step 4: Active-hiring signal detection (pure, cheap).
+        signal = detect_active_hiring_signal(merged)
+        merged["active_hiring_signal"] = signal is not None
+        merged["hiring_signal_post"] = signal or {}
 
         return merged, "split"
 
@@ -506,6 +516,8 @@ class EnrichmentRouter:
             contact["recent_activity"] = result.get("recent_activity", "")
             contact["post_items"] = result.get("post_items", [])
             contact["seniority_signals"] = result.get("seniority_signals", [])
+            contact["active_hiring_signal"] = result.get("active_hiring_signal", False)
+            contact["hiring_signal_post"] = result.get("hiring_signal_post", {})
             contact["_enriched"] = True
             contact["_enriched_by"] = used_route
             if result.get("persona"):
