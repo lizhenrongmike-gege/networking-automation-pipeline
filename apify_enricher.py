@@ -79,7 +79,11 @@ class ApifyProfileRoute(EnrichmentRoute):
         start = requests.post(
             f"{_BASE_URL}/acts/{self._actor}/runs",
             params={"token": self._token},
-            json={"profileScraperMode": "Full", "queries": [canonical_url], "maxItems": 1},
+            json={
+                "profileScraperMode": "Profile details no email ($4 per 1k)",
+                "queries": [canonical_url],
+                "maxItems": 1,
+            },
             timeout=30,
         )
         start.raise_for_status()

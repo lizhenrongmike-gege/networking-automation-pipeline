@@ -60,10 +60,15 @@ def gate_company_match(
 import re
 
 _HM_PATTERN = re.compile(
-    r"\b(senior director|senior manager|vice president|co-founder|"
-    r"head|vp|director|manager|lead|chief|founder|owner|principal|president)\b",
+    r"\b(senior director|senior manager|vice president|vp|co-founder|"
+    r"head|director|manager|lead|chief|founder|owner|principal|president)\b",
     re.IGNORECASE,
 )
+
+_SIGNAL_ALIASES = {
+    "vp": "vice president/vp",
+    "vice president": "vice president/vp",
+}
 
 
 def gate_bc_alumni(contact: Dict) -> Dict:
@@ -90,7 +95,7 @@ def gate_hm_seniority(contact: Dict) -> Dict:
         contact.get("about") or "",
     ]).lower()
     matches = _HM_PATTERN.findall(haystack)
-    signals = sorted({m.lower() for m in matches})
+    signals = sorted({_SIGNAL_ALIASES.get(m.lower(), m.lower()) for m in matches})
     if signals:
         return {"passed": True, "signals": signals}
     return {"passed": False, "demote_to": "senior_ic", "signals": []}

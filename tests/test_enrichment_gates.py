@@ -88,7 +88,14 @@ def test_gate_hm_seniority_vp_passes():
     contact = {"headline": "VP, Revenue", "about": "", "experience": [{"title": "VP Revenue"}]}
     r = gate_hm_seniority(contact)
     assert r["passed"] is True
-    assert "vp" in r["signals"]
+    assert "vice president/vp" in r["signals"]
+
+
+def test_gate_hm_seniority_vice_president_canonicalizes():
+    contact = {"headline": "Vice President of Engineering", "about": "", "experience": []}
+    r = gate_hm_seniority(contact)
+    assert r["passed"] is True
+    assert r["signals"] == ["vice president/vp"]
 
 
 def test_gate_hm_seniority_senior_alone_demotes():
