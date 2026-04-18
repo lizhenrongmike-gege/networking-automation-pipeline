@@ -1,6 +1,7 @@
 import os
 import json
 import yaml
+from typing import List, Literal, Optional
 from openai import OpenAI
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -60,6 +61,81 @@ _SOURCE_PRIORITY = {
     "senior_ic": "1. recent_activity  2. about  3. experience_summary  4. headline",
     "bc_alumni": "1. shared schools  2. about  3. experience_summary  4. career trajectory",
 }
+
+
+# ─── Layer 1 / Layer 2 schemas (two-layer path: hiring_manager + recruiter) ──
+
+class HiringSignal(BaseModel):
+    role_mentioned: str = Field(default="", description='Role named in the hiring post, e.g. "Founding SE". Empty when source is headline.')
+    post_title_excerpt: str = Field(description="Verbatim excerpt from the source, max 200 chars.", max_length=200)
+    post_id: str = Field(default="", description='LinkedIn post id. "" when source is headline.')
+    post_ts_iso: str = Field(default="", description='ISO timestamp of the post. "" when source is headline.')
+
+
+class RelevantExperience(BaseModel):
+    company: str
+    title: str
+    duration: str
+    overlap_reason: str = Field(description="Why this entry overlaps with the JD, max 15 words.")
+
+
+class RecipientInsightBundle(BaseModel):
+    best_signal: Literal[
+        "hiring_post",
+        "post_insight",
+        "company_news",
+        "recipient_detail",
+        "about_claim",
+        "experience_overlap",
+        "role_and_company",
+    ]
+    best_signal_quote: str = Field(description="Verbatim quote from the source, max 200 chars.", max_length=200)
+    best_signal_source: str = Field(description='Provenance: "post:<id>" | "about" | "headline" | "web:recipient_detail" | "web:company_news" | "experience:<idx>" | "fallback".')
+    current_focus: str = Field(description="What they care about now, max 25 words.")
+    inferred_challenge: str = Field(default="", description='Specific problem they likely face, max 20 words. "" if nothing clear.')
+    topical_overlap_keywords: List[str] = Field(default_factory=list, description="1-3 terms in both recipient content and JD. Lowercase.")
+    relevant_experience: List[RelevantExperience] = Field(default_factory=list, description="0-2 entries from recipient.experience ranked by JD overlap.")
+    hiring_signal: Optional[HiringSignal] = None
+
+
+class EmailDraft(BaseModel):
+    subject: str = Field(description="2-6 words, specific, no hype words.")
+    icebreaker: str = Field(description="1-2 sentences, 20-35 words.")
+    proof_line: str = Field(description="1 sentence, 20-35 words.")
+    ask: str = Field(description="1-2 sentences, 15-25 words.")
+
+
+# ─── Two-layer prompt configuration ─────────────────────────────────────────
+
+# (min_words, max_words) per slot. Used by deterministic length enforcement.
+_SLOT_BUDGETS = {
+    "subject": (2, 6),
+    "icebreaker": (20, 35),
+    "proof_line": (20, 35),
+    "ask": (15, 25),
+}
+
+# Additional banned phrases for the two-layer path (union with BANNED_PHRASES above).
+_TWO_LAYER_BANNED_PHRASES = [
+    "I came across your profile",
+    "I'd love to be considered",
+    "any roles that fit my background",
+    "quick question",  # too generic on its own — flagged in combination checks only
+]
+
+# Shared voice/style rules appended to every Layer 2 system prompt.
+_VOICE_RULES = """
+Voice:
+- Spartan and laconic. Short sentences. Cut adverbs. No padding clauses.
+- Use company short-forms: "Klarity" not "Klarity AI Inc"; "Stripe" not "Stripe Inc".
+- Use location short-forms: "San Fran" not "San Francisco Bay Area"; "NYC" not "New York, NY".
+- Reference small, non-obvious specifics from their post/about — a particular
+  phrase, framing, or decision they made. Never "love what you're building"
+  or "love your take on X".
+- Hedging is fine: "or at least I'm guessing that's why..." beats false certainty.
+- Do not use any of these openers: "I came across your profile",
+  "Hope this email finds you well", "I'd love to be considered for any roles".
+""".strip()
 
 
 def _university_short(university: str) -> str:
