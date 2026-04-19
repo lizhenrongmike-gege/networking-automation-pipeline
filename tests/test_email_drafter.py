@@ -325,3 +325,31 @@ def test_enforce_slot_lengths_under_budget_unchanged():
     out = gen._enforce_slot_lengths(draft)
     assert out.icebreaker == draft.icebreaker
     assert out.proof_line == draft.proof_line
+
+
+# ─── Layer 3: _scan_banned_phrases post-check for slots ──────────────────────
+
+def test_scan_banned_phrases_strips_offending_sentence():
+    gen = _make_generator()
+    draft = EmailDraft(
+        subject="quick note",
+        icebreaker="Hope this email finds you well. Saw your post on agent eval — sharp take.",
+        proof_line="At Acme I cut TTV 21d to 6d.",
+        ask="Would 15 minutes be useful?",
+    )
+    out = gen._scan_banned_phrases(draft)
+    assert "hope this email finds you well" not in out.icebreaker.lower()
+    assert "agent eval" in out.icebreaker
+
+
+def test_scan_banned_phrases_empty_slot_gets_fallback():
+    gen = _make_generator()
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker="Hope this email finds you well.",  # whole slot is a banned phrase
+        proof_line="At Acme I cut TTV.",
+        ask="Would 15 minutes on this be useful?",
+    )
+    out = gen._scan_banned_phrases(draft)
+    # Stripping the only sentence empties the slot → pipeline supplies a minimal fallback icebreaker.
+    assert len(out.icebreaker.strip()) > 0

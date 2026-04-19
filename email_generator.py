@@ -42,6 +42,7 @@ class IcebreakerOutput(BaseModel):
 BANNED_PHRASES = [
     "I hope this finds you well",
     "I hope this message finds you well",
+    "Hope this email finds you well",
     "I am reaching out to express",
     "Your work inspires",
     "I admire your impressive career",
@@ -277,6 +278,13 @@ def _trim(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars].rstrip() + "…"
+
+
+def _split_sentences(text: str) -> list:
+    """Split on '.', '!', '?'; keep the terminator on each sentence."""
+    import re as _re
+    parts = _re.split(r'(?<=[.!?])\s+', text or "")
+    return [p for p in parts if p]
 
 
 class EmailGenerator:
@@ -563,6 +571,29 @@ class EmailGenerator:
 
         draft = draft.model_copy(update={"icebreaker": _trim_words(draft.icebreaker, 20)})
         return draft
+
+    _ALL_BANNED_PHRASES = [p.lower() for p in BANNED_PHRASES] + [p.lower() for p in _TWO_LAYER_BANNED_PHRASES]
+
+    def _scan_banned_phrases(self, draft: EmailDraft) -> EmailDraft:
+        """Split each slot into sentences; drop any sentence containing a
+        banned phrase. If a slot ends up empty, substitute a minimal fallback."""
+        def _clean_slot(text: str, fallback: str) -> str:
+            sentences = [s.strip() for s in _split_sentences(text) if s.strip()]
+            kept = []
+            for s in sentences:
+                low = s.lower()
+                if any(p in low for p in self._ALL_BANNED_PHRASES):
+                    continue
+                kept.append(s)
+            out = " ".join(kept).strip()
+            return out if out else fallback
+
+        return draft.model_copy(update={
+            "subject":    _clean_slot(draft.subject,    draft.subject or "quick note"),
+            "icebreaker": _clean_slot(draft.icebreaker, "I caught something in your recent activity — resonated."),
+            "proof_line": _clean_slot(draft.proof_line, draft.proof_line or "I've shipped directly relevant work recently."),
+            "ask":        _clean_slot(draft.ask,        "Would 15 minutes on this be useful?"),
+        })
 
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
