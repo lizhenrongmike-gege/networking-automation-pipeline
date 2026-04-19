@@ -292,7 +292,7 @@ class EmailGenerator:
             self.career_ledger = {}
 
     # ─── Achievement selection ──────────────────────────────────────────────
-    def _scored_achievements(self, jd_data: dict):
+    def _scored_achievements(self, jd_data: dict, extra_keywords=None):
         jd_keywords = set()
         for field in ['core_skills', 'domain_keywords', 'niche_tech_stack']:
             for kw in jd_data.get(field, []):
@@ -300,6 +300,9 @@ class EmailGenerator:
         for word in jd_data.get('role_title', '').lower().split():
             if word not in ('senior', 'junior', 'lead', 'the', 'a', 'an', 'of', 'at', 'for', 'and', 'in'):
                 jd_keywords.add(word)
+        for kw in (extra_keywords or []):
+            if kw:
+                jd_keywords.add(kw.lower().strip())
 
         scored = []
         for role_entry in self.career_ledger.get('work_experience', []):
@@ -317,12 +320,12 @@ class EmailGenerator:
         scored.sort(key=lambda x: x[0], reverse=True)
         return scored
 
-    def _select_proof_point(self, jd_data: dict) -> str:
+    def _select_proof_point(self, jd_data: dict, extra_keywords=None) -> str:
         """Pick the best JD-matched achievement and format one proof sentence.
 
         Uses the achievement's action + metric; no LLM paraphrasing.
         """
-        scored = self._scored_achievements(jd_data)
+        scored = self._scored_achievements(jd_data, extra_keywords=extra_keywords)
         if scored:
             _, _, company, ach = scored[0]
         else:

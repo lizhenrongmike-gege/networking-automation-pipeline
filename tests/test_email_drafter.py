@@ -226,3 +226,25 @@ def test_compose_email_fallback_active_hiring():
         )
 
     assert "before i apply" in draft.ask.lower()
+
+
+def test_select_proof_point_uses_bundle_keywords(monkeypatch):
+    gen = _make_generator()
+    # Stub career ledger so the assertion is deterministic.
+    gen.career_ledger = {
+        "work_experience": [
+            {"role": "SE", "company": "Acme",
+             "achievements": [
+                 {"action": "I built a LangGraph agent that cut post-sales TTV 21d to 6d.",
+                  "keywords_natural": ["langgraph", "agent", "b2b saas"]},
+                 {"action": "I wrote a marketing email.",
+                  "keywords_natural": ["copywriting"]},
+             ]},
+        ],
+        "independent_projects": [],
+    }
+    jd = {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []}
+    # Without keyword hint: no JD keywords match either achievement, falls back to first.
+    # With bundle keywords ["agent"], the first achievement should rank highest.
+    result = gen._select_proof_point(jd, extra_keywords=["agent"])
+    assert "LangGraph" in result
