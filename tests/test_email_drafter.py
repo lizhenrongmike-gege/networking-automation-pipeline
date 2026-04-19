@@ -248,3 +248,36 @@ def test_select_proof_point_uses_bundle_keywords(monkeypatch):
     # With bundle keywords ["agent"], the first achievement should rank highest.
     result = gen._select_proof_point(jd, extra_keywords=["agent"])
     assert "LangGraph" in result
+
+
+# ─── Layer 3: _render_email_from_slots deterministic assembly ──────────────────
+
+def test_render_email_from_slots_basic():
+    gen = _make_generator()
+    draft = EmailDraft(
+        subject="narrow agents at Klarity",
+        icebreaker="Saw your post on agent-per-workflow vs monolithic LLMs.",
+        proof_line="At Acme I built a LangGraph agent that cut TTV 21d to 6d.",
+        ask="Would 15 minutes on narrow-agent eval be useful?",
+    )
+    recipient = {"first_name": "Andrew"}
+    out = gen._render_email_from_slots(draft, recipient)
+    assert out["subject"] == "narrow agents at Klarity"
+    assert out["body"].startswith("Hi Andrew,")
+    # Slot order: icebreaker, proof_line, ask, signature.
+    ice_at = out["body"].index(draft.icebreaker)
+    proof_at = out["body"].index(draft.proof_line)
+    ask_at = out["body"].index(draft.ask)
+    assert ice_at < proof_at < ask_at
+
+
+def test_render_email_invalid_first_name_falls_back_to_there():
+    gen = _make_generator()
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker="a b c d e f g h i j k l m n o p q r s t.",
+        proof_line="a b c d e f g h i j k l m n o p q r s t.",
+        ask="a b c d e f g h i j k l m n o.",
+    )
+    out = gen._render_email_from_slots(draft, {"first_name": "Recruiter"})
+    assert out["body"].startswith("Hi There,")

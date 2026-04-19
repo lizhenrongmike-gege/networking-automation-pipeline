@@ -516,6 +516,27 @@ class EmailGenerator:
             ask=ask,
         )
 
+    def _render_email_from_slots(self, draft: EmailDraft, recipient: dict) -> dict:
+        """Stitch {greeting, slots, signature}. No persona branching — all
+        per-persona variance lives in the Layer 2 prompts."""
+        user_name = self.user_profile.get('name', '')
+        linkedin = self.user_profile.get('linkedin_url', '')
+
+        first_name = recipient.get('first_name', 'There') or 'There'
+        if first_name.lower() in _INVALID_FIRST_NAMES:
+            first_name = 'There'
+
+        signature = f"Best,\n{user_name}\n{linkedin}".rstrip()
+
+        body = (
+            f"Hi {first_name},\n\n"
+            f"{draft.icebreaker}\n\n"
+            f"{draft.proof_line}\n\n"
+            f"{draft.ask}\n\n"
+            f"{signature}"
+        )
+        return {"subject": draft.subject, "body": body}
+
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
         research_brief = research_brief or {}
