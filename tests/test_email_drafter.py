@@ -159,3 +159,70 @@ def test_summarize_recipient_fallback_preserves_hiring_signal():
     # Even in fallback, hiring_signal must be populated if the flag is set.
     assert bundle.hiring_signal is not None
     assert bundle.hiring_signal.post_id == "123"
+
+
+def test_compose_email_fallback_standard_hm():
+    gen = _make_generator()
+    bundle = RecipientInsightBundle(
+        best_signal="about_claim",
+        best_signal_quote="We just shipped a new agent framework for finance teams.",
+        best_signal_source="about",
+        current_focus="scaling Klarity's agent framework across enterprise accounts",
+        inferred_challenge="keeping agent eval cost low at scale",
+        topical_overlap_keywords=["agent", "b2b saas"],
+        relevant_experience=[],
+        hiring_signal=None,
+    )
+    jd_data = {"role_title": "Founding Solutions Engineer", "strategic_goal": "own post-sales delivery"}
+    achievement = "At Acme, I built a LangGraph agent that cut post-sales TTV from 21d to 6d."
+    recipient = {"first_name": "Andrew", "enriched_company": "Klarity"}
+
+    with patch("email_generator._call_layer2_llm", side_effect=Exception("parse fail")):
+        draft = gen.compose_email(
+            bundle=bundle,
+            persona="hiring_manager",
+            flavor="standard",
+            jd_data=jd_data,
+            achievement_text=achievement,
+            recipient=recipient,
+        )
+
+    assert isinstance(draft, EmailDraft)
+    # Fallback icebreaker should quote the bundle's best_signal_quote.
+    assert "agent framework" in draft.icebreaker
+    assert draft.proof_line == achievement
+    assert "15 minutes" in draft.ask or "15-minute" in draft.ask
+
+
+def test_compose_email_fallback_active_hiring():
+    gen = _make_generator()
+    hs = HiringSignal(
+        role_mentioned="Founding SE",
+        post_title_excerpt="We're hiring a Founding Solutions Engineer",
+        post_id="123",
+        post_ts_iso="2026-04-01T00:00:00+00:00",
+    )
+    bundle = RecipientInsightBundle(
+        best_signal="hiring_post",
+        best_signal_quote="We're hiring a Founding Solutions Engineer",
+        best_signal_source="post:123",
+        current_focus="hiring a Founding SE for post-sales",
+        inferred_challenge="post-sales delivery at scale",
+        topical_overlap_keywords=["post-sales"],
+        relevant_experience=[],
+        hiring_signal=hs,
+    )
+    recipient = {"first_name": "Andrew", "enriched_company": "Klarity"}
+    jd = {"role_title": "Founding SE", "strategic_goal": "own post-sales"}
+
+    with patch("email_generator._call_layer2_llm", side_effect=Exception("parse fail")):
+        draft = gen.compose_email(
+            bundle=bundle,
+            persona="hiring_manager",
+            flavor="active_hiring",
+            jd_data=jd,
+            achievement_text="At Acme, I cut TTV 21d to 6d.",
+            recipient=recipient,
+        )
+
+    assert "before i apply" in draft.ask.lower()

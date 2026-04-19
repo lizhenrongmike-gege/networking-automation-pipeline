@@ -195,6 +195,71 @@ def _call_layer1_llm(system_prompt: str, user_prompt: str) -> RecipientInsightBu
     return response.choices[0].message.parsed
 
 
+_LAYER2_SYSTEM_PROMPTS = {
+    "hiring_manager": {
+        "standard": """You write cold networking emails from a candidate to a hiring manager at a target company. You are NOT writing a cover letter. One operator writing to another.
+
+Hiring managers own the work, not the sourcing funnel. They respond to proof that the sender can do their work — not polished pitches. Treat them as a peer.
+
+Output JSON with EXACTLY four slots:
+- subject: 2-6 words. Specific. No hype/urgency words.
+- icebreaker: 1-2 sentences, 20-35 words. MUST quote or closely paraphrase `bundle.best_signal_quote`. Anchor on the specific detail.
+- proof_line: 1 sentence, 20-35 words. Use the provided achievement_text verbatim, tied to one topical_overlap_keyword.
+- ask: 1-2 sentences, 15-25 words. Ask for a short conversation on a topic from current_focus or inferred_challenge. NEVER "any roles that fit my background" or "be considered for the role". Offer an email-only alternative.
+
+Constraints:
+- If best_signal is "role_and_company" (fallback), lean on their company + role specifics — do not invent detail.
+- Do not restate the JD. Do not mention or attach a resume.
+- No "just reaching out" / "hope you don't mind" / "quick question" stock openers.""",
+
+        "active_hiring": """You write cold networking emails from a candidate to a hiring manager who has publicly posted about hiring a specific role. The recipient has given you a legitimate signal to reference — use it.
+
+Output JSON with EXACTLY four slots:
+- subject: 2-6 words. MUST reference the role being hired (from bundle.hiring_signal.role_mentioned). Reframe as a question or pre-application note. Examples: "Founding SE — one question before applying", "Staff MLE role — quick context".
+- icebreaker: 1-2 sentences, 20-35 words. Must OPEN with a reference to the hiring post (e.g. "Saw your post about hiring..."), quote or paraphrase a specific line from bundle.hiring_signal.post_title_excerpt or bundle.best_signal_quote, and tie it to sender experience.
+- proof_line: 1 sentence, 20-35 words. Use achievement_text verbatim. The achievement should read as directly relevant to the role they posted about.
+- ask: 1-2 sentences, 15-25 words. MUST include the phrase "before I apply cold" or a close variant. Offer email-only alternative.
+
+Constraints:
+- Slightly more direct than standard flavor. They know you saw the post.
+- Do not say "I would love to apply" or "I'd be a great fit". Show don't tell.
+- One proof point, one metric.""",
+    },
+
+    "recruiter": {
+        "standard": """You write cold networking emails from a candidate to an in-house recruiter at a target company. Recruiters run the sourcing funnel; they care about whether a candidate is (a) worth the hiring manager's time, (b) responsive, (c) clearly aligned with a live role.
+
+Output JSON with EXACTLY four slots:
+- subject: 2-6 words. Specific to role family + company. No vague "Opportunity" or "Interested in roles".
+- icebreaker: 1-2 sentences, 20-35 words. Reference something specific about their work or a recent company signal (bundle.best_signal_quote). Keep it brief — recruiters skim.
+- proof_line: 1 sentence, 20-35 words. Use achievement_text verbatim, mapped to the JD's role_title. Use one topical_overlap_keyword.
+- ask: 1-2 sentences, 15-25 words. Ask whether the role family is open / growing / a fit. Asking "is this role still open?" is acceptable to a recruiter.
+
+Constraints:
+- More transactional voice than HM standard. Still concise.
+- Do not try to bypass the recruiter (no "can you intro me to the HM?").
+- Do not ask for resume review. Offer materials on request.""",
+    },
+}
+
+
+_LAYER2_MODEL = os.getenv("LAYER2_MODEL", "gpt-4o")
+
+
+def _call_layer2_llm(system_prompt: str, user_prompt: str) -> EmailDraft:
+    """Thin wrapper so tests can monkeypatch."""
+    response = client.beta.chat.completions.parse(
+        model=_LAYER2_MODEL,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        response_format=EmailDraft,
+        temperature=0.6,
+    )
+    return response.choices[0].message.parsed
+
+
 def _university_short(university: str) -> str:
     """Turn 'Boston College' -> 'BC'. Single-word universities stay intact."""
     if not university:
@@ -374,6 +439,78 @@ class EmailGenerator:
             topical_overlap_keywords=[],
             relevant_experience=[],
             hiring_signal=hiring_signal,
+        )
+
+    # ─── Layer 2 (two-layer path) ───────────────────────────────────────────
+    def compose_email(
+        self,
+        *,
+        bundle: RecipientInsightBundle,
+        persona: str,
+        flavor: str,
+        jd_data: dict,
+        achievement_text: str,
+        recipient: dict,
+    ) -> EmailDraft:
+        """Produce a 4-slot EmailDraft. Retries once on LLM failure, then
+        falls back to a deterministic slot set so the pipeline never drops
+        the contact."""
+        system_prompt = (
+            _LAYER2_SYSTEM_PROMPTS[persona][flavor].strip()
+            + "\n\n"
+            + _VOICE_RULES
+        )
+        user_prompt = self._build_layer2_user_prompt(bundle, persona, flavor, jd_data, achievement_text, recipient)
+
+        for attempt in (1, 2):
+            try:
+                return _call_layer2_llm(system_prompt, user_prompt)
+            except Exception as e:
+                if attempt == 2:
+                    print(f"   [Layer2] giving up after retry: {e}")
+                    break
+                print(f"   [Layer2] retry after: {e}")
+
+        return self._fallback_draft(bundle, flavor, achievement_text)
+
+    def _build_layer2_user_prompt(
+        self,
+        bundle: RecipientInsightBundle,
+        persona: str,
+        flavor: str,
+        jd_data: dict,
+        achievement_text: str,
+        recipient: dict,
+    ) -> str:
+        return "\n".join([
+            f"Persona: {persona}",
+            f"Flavor: {flavor}",
+            f"Recipient first name: {recipient.get('first_name','')}",
+            f"Target company: {recipient.get('enriched_company','')}",
+            "",
+            "Bundle (Layer 1 output):",
+            bundle.model_dump_json(indent=2),
+            "",
+            f"JD role title: {jd_data.get('role_title','')}",
+            f"JD strategic goal: {jd_data.get('strategic_goal','')}",
+            "",
+            "Achievement to reference verbatim in proof_line:",
+            achievement_text,
+        ])
+
+    def _fallback_draft(self, bundle: RecipientInsightBundle, flavor: str, achievement_text: str) -> EmailDraft:
+        quote = bundle.best_signal_quote[:120]
+        subject_words = " ".join(quote.split()[:4]) or "quick question"
+        ask = (
+            "Before I apply cold, would 15 minutes be useful? Happy to keep it to email."
+            if flavor == "active_hiring"
+            else "Would 15 minutes on this be useful? Happy to come with notes, not a pitch."
+        )
+        return EmailDraft(
+            subject=subject_words[:60],
+            icebreaker=f'Saw "{quote}" — resonated with what I\'ve been working on.',
+            proof_line=achievement_text or "At a recent role I shipped work directly relevant here.",
+            ask=ask,
         )
 
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
