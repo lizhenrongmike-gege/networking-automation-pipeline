@@ -281,3 +281,47 @@ def test_render_email_invalid_first_name_falls_back_to_there():
     )
     out = gen._render_email_from_slots(draft, {"first_name": "Recruiter"})
     assert out["body"].startswith("Hi There,")
+
+
+# ─── Layer 3: _enforce_slot_lengths deterministic length trim ────────────────
+
+def test_enforce_slot_lengths_trims_proof_first():
+    gen = _make_generator()
+    long_text = " ".join(["word"] * 71)  # 71 words each
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_text,
+        proof_line=long_text,
+        ask="Would 15 minutes on this be useful?",
+    )
+    out = gen._enforce_slot_lengths(draft)
+    assert len(out.proof_line.split()) <= 25
+    assert out.ask == draft.ask
+
+
+def test_enforce_slot_lengths_trims_icebreaker_if_still_over():
+    gen = _make_generator()
+    long_text = " ".join(["word"] * 200)
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_text,
+        proof_line=long_text,
+        ask="Would 15 minutes on this be useful?",
+    )
+    out = gen._enforce_slot_lengths(draft)
+    assert len(out.proof_line.split()) <= 25
+    assert len(out.icebreaker.split()) <= 20
+    assert out.ask == draft.ask
+
+
+def test_enforce_slot_lengths_under_budget_unchanged():
+    gen = _make_generator()
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker="a b c d e f g h i j k l m n o p q r s t u v w x y.",  # 26 words -> under 35
+        proof_line="a b c d e f g h i j k l m n o p q r s t.",  # 20 words
+        ask="Would 15 minutes on this be useful?",
+    )
+    out = gen._enforce_slot_lengths(draft)
+    assert out.icebreaker == draft.icebreaker
+    assert out.proof_line == draft.proof_line

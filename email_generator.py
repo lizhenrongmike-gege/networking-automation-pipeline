@@ -537,6 +537,33 @@ class EmailGenerator:
         )
         return {"subject": draft.subject, "body": body}
 
+    def _enforce_slot_lengths(self, draft: EmailDraft) -> EmailDraft:
+        """Target 75-150 words for ice + proof + ask. Trim proof_line to 25
+        words first; if still over, trim icebreaker to 20. Never trim ask."""
+        total = lambda d: len(d.icebreaker.split()) + len(d.proof_line.split()) + len(d.ask.split())
+        ceiling = 150 - 2  # subtract "Hi {first},"
+
+        if total(draft) <= ceiling:
+            if total(draft) < 70:
+                print(f"   [Layer2 QC] warning: weak_signal_email (body {total(draft)} words)")
+            return draft
+
+        def _trim_words(text: str, max_words: int) -> str:
+            words = text.split()
+            if len(words) <= max_words:
+                return text
+            cut = " ".join(words[:max_words]).rstrip(",;:")
+            if not cut.endswith("."):
+                cut += "."
+            return cut
+
+        draft = draft.model_copy(update={"proof_line": _trim_words(draft.proof_line, 25)})
+        if total(draft) <= ceiling:
+            return draft
+
+        draft = draft.model_copy(update={"icebreaker": _trim_words(draft.icebreaker, 20)})
+        return draft
+
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
         research_brief = research_brief or {}
