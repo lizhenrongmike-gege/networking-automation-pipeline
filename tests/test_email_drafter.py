@@ -96,3 +96,66 @@ def test_pick_flavor_recruiter_ignores_signal():
 def test_pick_flavor_missing_fields_default_standard():
     assert _pick_flavor({"persona": "hiring_manager"}) == "standard"
     assert _pick_flavor({}) == "standard"
+
+
+# ─── Layer 1: summarize_recipient fallback path ──────────────────────────────
+
+from unittest.mock import patch
+from email_generator import EmailGenerator
+
+
+def _make_generator():
+    # EmailGenerator expects user_profile.json + career_ledger.yaml in repo root.
+    return EmailGenerator()
+
+
+def test_summarize_recipient_fallback_on_double_parse_failure():
+    gen = _make_generator()
+    contact = {
+        "headline": "CEO at Klarity",
+        "current_title": "CEO",
+        "enriched_company": "Klarity",
+        "about": "",
+        "post_items": [],
+        "experience": [],
+        "active_hiring_signal": False,
+        "hiring_signal_post": {},
+    }
+    jd_data = {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": []}
+
+    # Force both LLM attempts to raise — fallback bundle should return.
+    with patch("email_generator._call_layer1_llm", side_effect=Exception("parse fail")):
+        bundle = gen.summarize_recipient(contact, jd_data, research_brief={})
+
+    assert isinstance(bundle, RecipientInsightBundle)
+    assert bundle.best_signal == "role_and_company"
+    assert "CEO" in bundle.best_signal_quote and "Klarity" in bundle.best_signal_quote
+    assert bundle.best_signal_source == "fallback"
+    assert bundle.hiring_signal is None
+
+
+def test_summarize_recipient_fallback_preserves_hiring_signal():
+    gen = _make_generator()
+    contact = {
+        "headline": "CEO at Klarity",
+        "current_title": "CEO",
+        "enriched_company": "Klarity",
+        "about": "",
+        "post_items": [],
+        "experience": [],
+        "active_hiring_signal": True,
+        "hiring_signal_post": {
+            "post_id": "123",
+            "post_title_excerpt": "We're hiring a Founding SE",
+            "post_ts_iso": "2026-04-01T00:00:00+00:00",
+            "source": "post",
+        },
+    }
+    jd_data = {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": []}
+
+    with patch("email_generator._call_layer1_llm", side_effect=Exception("parse fail")):
+        bundle = gen.summarize_recipient(contact, jd_data, research_brief={})
+
+    # Even in fallback, hiring_signal must be populated if the flag is set.
+    assert bundle.hiring_signal is not None
+    assert bundle.hiring_signal.post_id == "123"

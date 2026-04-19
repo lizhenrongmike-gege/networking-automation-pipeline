@@ -154,6 +154,47 @@ def _pick_flavor(contact: dict) -> str:
     return "standard"
 
 
+_LAYER1_SYSTEM_PROMPT = """You are a signal-ranker for cold networking emails. Read a recipient's LinkedIn profile + posts + web research brief and output a RecipientInsightBundle (strict JSON matching the schema).
+
+Ranking cascade — pick `best_signal` using strict priority (highest → lowest):
+1. "hiring_post" — ONLY if active_hiring_signal is True AND persona is hiring_manager. Quote from the flagged post.
+2. "post_insight" — a non-hiring post with substantive content (idea, claim, framing, decision, take).
+3. "company_news" — a recent 2024-2026 company event from the research brief.
+4. "recipient_detail" — a person-specific fact from the research brief (article, talk, project they led).
+5. "about_claim" — a specific claim from the recipient's `about` (NOT the headline).
+6. "experience_overlap" — a past role of theirs that overlaps with the JD.
+7. "role_and_company" — LAST RESORT. Always available.
+
+Rules:
+- Never output best_signal="none". One of the 7 above is always picked.
+- `best_signal_quote` MUST be a verbatim substring of the source, max 200 chars.
+- `best_signal_source` encodes provenance: "post:<id>", "about", "headline", "web:recipient_detail", "web:company_news", "experience:<idx>", or "fallback".
+- `current_focus`: max 25 words, what they care about now.
+- `inferred_challenge`: max 20 words. "" if nothing clear.
+- `topical_overlap_keywords`: 1-3 lowercase terms present in BOTH recipient content AND JD.
+- `relevant_experience`: 0-2 entries from recipient.experience. `overlap_reason` max 15 words.
+- `hiring_signal`: populate when the flag is set; extract `role_mentioned` from post title.
+
+Never fabricate. Never paraphrase in `best_signal_quote`."""
+
+
+_LAYER1_MODEL = os.getenv("LAYER1_MODEL", "gpt-4o")
+
+
+def _call_layer1_llm(system_prompt: str, user_prompt: str) -> RecipientInsightBundle:
+    """Thin wrapper so tests can monkeypatch."""
+    response = client.beta.chat.completions.parse(
+        model=_LAYER1_MODEL,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        response_format=RecipientInsightBundle,
+        temperature=0.3,
+    )
+    return response.choices[0].message.parsed
+
+
 def _university_short(university: str) -> str:
     """Turn 'Boston College' -> 'BC'. Single-word universities stay intact."""
     if not university:
@@ -248,6 +289,92 @@ class EmailGenerator:
             sentence = sentence[0].lower() + sentence[1:]
 
         return f"At {company}, I {sentence}."
+
+    # ─── Layer 1 (two-layer path) ───────────────────────────────────────────
+    def summarize_recipient(self, contact: dict, jd_data: dict, research_brief: dict) -> RecipientInsightBundle:
+        """Emit a RecipientInsightBundle for a contact.
+
+        Retries once on LLM/parse failure. On second failure, returns a
+        deterministic fallback bundle so the pipeline never drops the contact.
+        """
+        user_prompt = self._build_layer1_user_prompt(contact, jd_data, research_brief)
+
+        for attempt in (1, 2):
+            try:
+                return _call_layer1_llm(_LAYER1_SYSTEM_PROMPT, user_prompt)
+            except Exception as e:
+                if attempt == 2:
+                    print(f"   [Layer1] giving up after retry: {e}")
+                    break
+                print(f"   [Layer1] retry after: {e}")
+
+        return self._fallback_bundle(contact)
+
+    def _build_layer1_user_prompt(self, contact: dict, jd_data: dict, research_brief: dict) -> str:
+        lines = [
+            f"Recipient: {contact.get('first_name','')} {contact.get('last_name','')}".rstrip(),
+            f"Current title: {contact.get('enriched_title') or contact.get('current_title','')}",
+            f"Current company: {contact.get('enriched_company') or contact.get('current_company','')}",
+            f"Headline: {contact.get('headline','')}",
+            "",
+            "About:",
+            contact.get("about") or "(none)",
+            "",
+            "Experience (up to 3 most recent):",
+        ]
+        for i, e in enumerate((contact.get("experience") or [])[:3]):
+            lines.append(f"  [{i}] {e.get('title','')} at {e.get('company','')} — {e.get('duration','')}")
+            if e.get("description"):
+                lines.append(f"      {e['description'][:200]}")
+        lines += [
+            "",
+            "Recent posts (title | ts_iso | interaction):",
+        ]
+        for p in contact.get("post_items") or []:
+            lines.append(f"  - id={p.get('id','')}  ts={p.get('ts_iso','')}  interaction={p.get('interaction','')}")
+            lines.append(f"    {(p.get('title') or '')[:400]}")
+        lines += [
+            "",
+            f"Web research — recipient_detail: {research_brief.get('recipient_detail','') or '(none)'}",
+            f"Web research — company_news: {research_brief.get('company_news','') or '(none)'}",
+            "",
+            f"Target role (JD): {jd_data.get('role_title','')}",
+            f"Strategic goal: {jd_data.get('strategic_goal','')}",
+            f"Core skills: {', '.join(jd_data.get('core_skills') or [])}",
+            f"Domain keywords: {', '.join(jd_data.get('domain_keywords') or [])}",
+            f"Team keyword: {jd_data.get('team_keyword','')}",
+            "",
+            f"active_hiring_signal: {bool(contact.get('active_hiring_signal'))}",
+            f"hiring_signal_post: {json.dumps(contact.get('hiring_signal_post') or {}, ensure_ascii=False)}",
+            f"Persona: {contact.get('persona','')}",
+        ]
+        return "\n".join(lines)
+
+    def _fallback_bundle(self, contact: dict) -> RecipientInsightBundle:
+        title = contact.get("enriched_title") or contact.get("current_title") or "a role"
+        company = contact.get("enriched_company") or contact.get("current_company") or "their company"
+        focus = contact.get("headline") or f"{title} at {company}"
+
+        hiring_signal = None
+        hp = contact.get("hiring_signal_post") or {}
+        if contact.get("active_hiring_signal") and hp:
+            hiring_signal = HiringSignal(
+                role_mentioned="",
+                post_title_excerpt=(hp.get("post_title_excerpt") or "")[:200],
+                post_id=hp.get("post_id") or "",
+                post_ts_iso=hp.get("post_ts_iso") or "",
+            )
+
+        return RecipientInsightBundle(
+            best_signal="role_and_company",
+            best_signal_quote=f"works as {title} at {company}"[:200],
+            best_signal_source="fallback",
+            current_focus=" ".join(focus.split()[:25]),
+            inferred_challenge="",
+            topical_overlap_keywords=[],
+            relevant_experience=[],
+            hiring_signal=hiring_signal,
+        )
 
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
