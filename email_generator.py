@@ -797,12 +797,31 @@ PERSONA: {persona}
         return body
 
     # ─── Orchestrator ───────────────────────────────────────────────────────
+    # ─── Two-layer orchestrator ─────────────────────────────────────────────
+    def _generate_email_two_layer(self, persona: str, jd_data: dict, recipient: dict,
+                                  research_brief: dict = None) -> dict:
+        bundle = self.summarize_recipient(recipient, jd_data, research_brief or {})
+        flavor = _pick_flavor(recipient)
+        achievement = self._select_proof_point(jd_data, extra_keywords=list(bundle.topical_overlap_keywords))
+        draft = self.compose_email(
+            bundle=bundle,
+            persona=persona,
+            flavor=flavor,
+            jd_data=jd_data,
+            achievement_text=achievement or "",
+            recipient=recipient,
+        )
+        draft = self._enforce_slot_lengths(draft)
+        draft = self._scan_banned_phrases(draft)
+        return self._render_email_from_slots(draft, recipient)
+
     def generate_email(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> dict:
+        if persona in ("hiring_manager", "recruiter"):
+            return self._generate_email_two_layer(persona, jd_data, recipient, research_brief)
+
+        # Legacy single-layer path for senior_ic / bridge_contact / bc_alumni.
         ice = self.generate_icebreaker(persona, recipient, jd_data, research_brief)
-        if persona in ("recruiter", "hiring_manager"):
-            proof_point = self._select_proof_point(jd_data)
-        else:
-            proof_point = ""
+        proof_point = ""
         return self._assemble_email(persona, ice, proof_point, recipient)
 
 

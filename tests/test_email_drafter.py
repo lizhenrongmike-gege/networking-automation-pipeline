@@ -353,3 +353,70 @@ def test_scan_banned_phrases_empty_slot_gets_fallback():
     out = gen._scan_banned_phrases(draft)
     # Stripping the only sentence empties the slot → pipeline supplies a minimal fallback icebreaker.
     assert len(out.icebreaker.strip()) > 0
+
+
+# ─── Task 11: _generate_email_two_layer orchestrator + generate_email dispatcher ─
+
+def test_generate_email_two_layer_routes_hm_through_new_path():
+    gen = _make_generator()
+
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Agent-per-workflow beats monolithic LLMs for finance automation.",
+        best_signal_source="post:7312",
+        current_focus="scaling narrow agents for accounting teams",
+        inferred_challenge="keeping eval cost low at scale",
+        topical_overlap_keywords=["agent", "b2b saas"],
+        relevant_experience=[],
+        hiring_signal=None,
+    )
+    fake_draft = EmailDraft(
+        subject="narrow agents at Klarity",
+        icebreaker="Saw your post on agent-per-workflow vs monolithic LLMs — the narrow-wins point landed.",
+        proof_line="At Acme I built a LangGraph agent that cut post-sales TTV from 21d to 6d.",
+        ask="Would 15 minutes on narrow-agent eval be useful? Happy to keep it to email.",
+    )
+
+    contact = {
+        "persona": "hiring_manager",
+        "active_hiring_signal": False,
+        "first_name": "Andrew", "last_name": "Antos",
+        "enriched_company": "Klarity",
+    }
+    jd = {"role_title": "Founding SE", "strategic_goal": "own post-sales",
+          "core_skills": [], "domain_keywords": [], "niche_tech_stack": []}
+
+    with patch("email_generator._call_layer1_llm", return_value=fake_bundle), \
+         patch("email_generator._call_layer2_llm", return_value=fake_draft):
+        out = gen.generate_email("hiring_manager", jd, contact, research_brief={})
+
+    assert out["subject"] == "narrow agents at Klarity"
+    assert out["body"].startswith("Hi Andrew,")
+    assert "LangGraph" in out["body"]
+
+
+def test_generate_email_non_hm_persona_stays_on_single_layer(monkeypatch):
+    gen = _make_generator()
+    # Sentinel: if two-layer path is invoked, these raise.
+    monkeypatch.setattr("email_generator._call_layer1_llm",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("layer1 should not run")))
+    monkeypatch.setattr("email_generator._call_layer2_llm",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("layer2 should not run")))
+    # The old generate_icebreaker path hits gpt-4o; stub it too.
+    from email_generator import IcebreakerOutput
+
+    def _fake_old(*args, **kwargs):
+        return IcebreakerOutput(
+            icebreaker="Short opener.",
+            company_short="Acme",
+            role_short="the SE role",
+            their_challenge="",
+            subject_hook="quick hello",
+            curiosity_question="What's your favorite problem lately?",
+        )
+    monkeypatch.setattr(EmailGenerator, "generate_icebreaker", _fake_old)
+
+    contact = {"persona": "senior_ic", "first_name": "Dana", "company": "Acme"}
+    jd = {"role_title": "Analyst", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []}
+    out = gen.generate_email("senior_ic", jd, contact, research_brief={})
+    assert "subject" in out and "body" in out
