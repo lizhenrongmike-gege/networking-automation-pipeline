@@ -65,3 +65,34 @@ def test_email_draft_roundtrip():
         "ask": "Would 15 minutes on narrow-agent eval be useful?",
     })
     assert d.subject.startswith("narrow")
+
+
+# ─── Layer 2 / Email Drafter: _pick_flavor routing ──────────────────────────
+
+from email_generator import _pick_flavor
+
+
+def test_pick_flavor_hm_active_hiring():
+    contact = {"persona": "hiring_manager", "active_hiring_signal": True}
+    assert _pick_flavor(contact) == "active_hiring"
+
+
+def test_pick_flavor_hm_no_signal():
+    contact = {"persona": "hiring_manager", "active_hiring_signal": False}
+    assert _pick_flavor(contact) == "standard"
+
+
+def test_pick_flavor_hm_demoted_with_signal_still_standard():
+    contact = {"persona": "hiring_manager", "active_hiring_signal": True,
+               "_demoted_from": "hiring_manager"}
+    assert _pick_flavor(contact) == "standard"
+
+
+def test_pick_flavor_recruiter_ignores_signal():
+    contact = {"persona": "recruiter", "active_hiring_signal": True}
+    assert _pick_flavor(contact) == "standard"
+
+
+def test_pick_flavor_missing_fields_default_standard():
+    assert _pick_flavor({"persona": "hiring_manager"}) == "standard"
+    assert _pick_flavor({}) == "standard"

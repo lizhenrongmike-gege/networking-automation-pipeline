@@ -138,6 +138,22 @@ Voice:
 """.strip()
 
 
+def _pick_flavor(contact: dict) -> str:
+    """Route to 'standard' or 'active_hiring' per spec §6.3.
+
+    active_hiring is reserved for non-demoted hiring_manager contacts
+    with a detected hiring post. Recruiters always get 'standard'.
+    """
+    persona = contact.get("persona")
+    if (
+        persona == "hiring_manager"
+        and bool(contact.get("active_hiring_signal"))
+        and not contact.get("_demoted_from")
+    ):
+        return "active_hiring"
+    return "standard"
+
+
 def _university_short(university: str) -> str:
     """Turn 'Boston College' -> 'BC'. Single-word universities stay intact."""
     if not university:
