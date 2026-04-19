@@ -1,0 +1,23 @@
+{
+  "persona": "hiring_manager",
+  "first_name": "Andrew",
+  "last_name": "Antos",
+  "name": "Andrew Antos",
+  "linkedin_url": "https://www.linkedin.com/in/andrewantos",
+  "city": "San Francisco Bay Area",
+  "enriched_title": "Co-Founder & CEO",
+  "enriched_company": "Klarity",
+  "current_company_slug": "klarityai",
+  "headline": "CEO at Klarity — AI agents for finance teams",
+  "about": "Klarity builds AI agents that read contracts and invoices so finance teams can stop copy-pasting from PDFs. We just shipped an agent framework that lets customers spin up a dedicated agent per document type in under an hour.",
+  "experience": [
+    {"company": "Klarity", "company_slug": "klarityai", "title": "Co-Founder & CEO", "duration": "2019 – Present", "end_date": null, "description": "Founded Klarity. Raised Series B in March 2026."}
+  ],
+  "post_items": [
+    {"id": "7307654321098765432", "title": "Hiring a Founding Solutions Engineer to own post-sales for our biggest accounts. DM me if you have shipped AI in a B2B SaaS context.", "link": "", "interaction": "posted", "ts_iso": "2026-04-10T16:02:45+00:00"}
+  ],
+  "recent_activity": "Hiring a Founding Solutions Engineer to own post-sales",
+  "seniority_signals": ["chief", "co-founder"],
+  "active_hiring_signal": true,
+  "hiring_signal_post": {"post_id": "7307654321098765432", "post_title_excerpt": "Hiring a Founding Solutions Engineer to own post-sales for our biggest accounts. DM me if you have shipped AI in a B2B SaaS context.", "post_ts_iso": "2026-04-10T16:02:45+00:00", "source": "post"}
+}

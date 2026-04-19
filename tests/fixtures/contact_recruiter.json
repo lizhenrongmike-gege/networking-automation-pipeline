@@ -1,0 +1,19 @@
+{
+  "persona": "recruiter",
+  "first_name": "Sarah",
+  "last_name": "Chen",
+  "name": "Sarah Chen",
+  "linkedin_url": "https://www.linkedin.com/in/sarahchen-klarity",
+  "city": "Austin, TX",
+  "enriched_title": "Technical Recruiter",
+  "enriched_company": "Klarity",
+  "current_company_slug": "klarityai",
+  "headline": "Technical Recruiter @ Klarity | Hiring across GTM & Engineering",
+  "about": "Filling SE, AE, and ML Engineer roles at Klarity through 2026.",
+  "experience": [],
+  "post_items": [],
+  "recent_activity": "",
+  "seniority_signals": [],
+  "active_hiring_signal": false,
+  "hiring_signal_post": {}
+}
