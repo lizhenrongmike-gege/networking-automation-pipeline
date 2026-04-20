@@ -625,7 +625,7 @@ def test_embed_text_calls_openai_with_expected_args(monkeypatch):
 def _fake_bundle(quote="", focus="", challenge=""):
     from email_generator import RecipientInsightBundle
     return RecipientInsightBundle.model_validate({
-        "best_signal": "post_quote" if False else "role_and_company",  # literal requires a valid enum
+        "best_signal": "role_and_company",  # literal requires a valid enum
         "best_signal_quote": quote,
         "best_signal_source": "fixture",
         "current_focus": focus,
@@ -694,7 +694,7 @@ def test_semantic_selector_embed_failure_falls_back(monkeypatch):
         ("a1", "AgentCo", "Shipped an agent framework.",
          {"agent", "python"}, [1.0, 0.0, 0.0]),
     ])
-    def boom(_text): raise RuntimeError("embedding API down")
+    def boom(_text): raise OSError("embedding API down")
     monkeypatch.setattr(gen, "_embed_text", boom)
     gen.career_ledger = {"work_experience": [{
         "role": "R", "company": "AgentCo",

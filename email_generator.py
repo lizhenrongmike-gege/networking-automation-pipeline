@@ -4,7 +4,7 @@ import yaml
 import math
 from dataclasses import dataclass
 from typing import List, Literal, Optional
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -521,7 +521,7 @@ class EmailGenerator:
 
         try:
             ice_vec = self._embed_text(passage)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, OpenAIError) as e:
             print(f"   [SemanticProof] embedding failed, falling back: {e}")
             return self._select_proof_point(jd_data)
 
@@ -549,26 +549,25 @@ class EmailGenerator:
         company = idx.companies[pos]
 
         # Lookup action from ledger by id (sidecar stores summary_text, not action).
-        action = None
-        for role_entry in self.career_ledger.get('work_experience', []):
-            for a in role_entry.get('achievements', []):
-                if a.get('id') == top_id:
-                    action = a
-                    break
-            if action is not None:
-                break
-        if action is None:
-            for proj in self.career_ledger.get('independent_projects', []):
-                for a in proj.get('achievements', []):
-                    if a.get('id') == top_id:
-                        action = a
-                        break
-                if action is not None:
-                    break
-        if action is None:
+        found = self._find_achievement_by_id(top_id)
+        if found is not None:
+            company, action = found
+        else:
+            print(f"[SemanticProof] id {top_id!r} missing from career_ledger; using sidecar fallback")
             action = {"action": ach.get("action") or ach.get("summary_text", "")}
 
         return self._format_proof_line(action, company)
+
+    def _find_achievement_by_id(self, ach_id: str) -> tuple[str, dict] | None:
+        for role in self.career_ledger.get("work_experience", []):
+            for ach in role.get("achievements", []):
+                if ach.get("id") == ach_id:
+                    return role.get("company", ""), ach
+        for proj in self.career_ledger.get("independent_projects", []):
+            for ach in proj.get("achievements", []):
+                if ach.get("id") == ach_id:
+                    return proj.get("project_name", proj.get("name", proj.get("company", ""))), ach
+        return None
 
     # ─── Layer 1 (two-layer path) ───────────────────────────────────────────
     def summarize_recipient(self, contact: dict, jd_data: dict, research_brief: dict) -> RecipientInsightBundle:
