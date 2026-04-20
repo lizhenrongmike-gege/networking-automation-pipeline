@@ -431,7 +431,7 @@ class EmailGenerator:
         if sentence and sentence[0].isupper():
             sentence = sentence[0].lower() + sentence[1:]
 
-        return f"At {company}, I {sentence}"
+        return f"At {company}, I {sentence}."
 
     def _select_proof_point(self, jd_data: dict, extra_keywords=None) -> str:
         """Pick the best JD-matched achievement and format one proof sentence.

@@ -528,14 +528,14 @@ def test_format_proof_line_strips_leading_I_and_prefixes():
     gen = _make_generator()
     ach = {"action": "I led a migration; it went well."}
     out = gen._format_proof_line(ach, company="Acme")
-    assert out == "At Acme, I led a migration"
+    assert out == "At Acme, I led a migration."
 
 
 def test_format_proof_line_lowercases_first_letter():
     gen = _make_generator()
     ach = {"action": "Led a migration."}
     out = gen._format_proof_line(ach, company="Acme")
-    assert out == "At Acme, I led a migration"
+    assert out == "At Acme, I led a migration."
 
 
 def test_format_proof_line_empty_action_returns_empty():
