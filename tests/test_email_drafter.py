@@ -420,3 +420,26 @@ def test_generate_email_non_hm_persona_stays_on_single_layer(monkeypatch):
     jd = {"role_title": "Analyst", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []}
     out = gen.generate_email("senior_ic", jd, contact, research_brief={})
     assert "subject" in out and "body" in out
+
+
+# ─── Task 1: Module constants and _LedgerIndex dataclass ─────────────────────
+
+
+def test_module_constants_exported():
+    import email_generator as eg
+    assert eg._EMBEDDING_MODEL == "text-embedding-3-small"
+    assert eg._EMBEDDING_DIM == 1536
+    assert eg._ALPHA == 0.7
+    assert eg._BETA == 0.3
+    assert eg._INDEX_SCHEMA_VERSION == 1
+    assert eg.CAREER_LEDGER_INDEX_PATH.endswith("career_ledger.index.json")
+
+
+def test_ledger_index_dataclass_shape():
+    from email_generator import _LedgerIndex
+    idx = _LedgerIndex(
+        ids=["a"], companies=["X"], achievements=[{}],
+        keywords=[{"k"}], vectors=[[0.0] * 4],
+    )
+    assert idx.ids == ["a"]
+    assert idx.vectors[0][0] == 0.0

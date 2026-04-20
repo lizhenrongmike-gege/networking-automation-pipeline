@@ -1,6 +1,7 @@
 import os
 import json
 import yaml
+from dataclasses import dataclass
 from typing import List, Literal, Optional
 from openai import OpenAI
 from pydantic import BaseModel, Field
@@ -11,6 +12,27 @@ load_dotenv()
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 CAREER_LEDGER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "career_ledger.yaml")
+
+CAREER_LEDGER_INDEX_PATH = os.getenv(
+    "CAREER_LEDGER_INDEX_PATH",
+    os.path.join(os.path.dirname(CAREER_LEDGER_PATH), "career_ledger.index.json"),
+)
+
+_EMBEDDING_MODEL = "text-embedding-3-small"
+_EMBEDDING_DIM = 1536
+_ALPHA = 0.7
+_BETA = 0.3
+_INDEX_SCHEMA_VERSION = 1
+
+
+@dataclass
+class _LedgerIndex:
+    ids: list[str]
+    companies: list[str]
+    achievements: list[dict]
+    keywords: list[set]
+    vectors: list[list[float]]
+
 
 # First names that are clearly not real names — last-line-of-defense before email greeting
 _INVALID_FIRST_NAMES = frozenset({
