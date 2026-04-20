@@ -125,3 +125,43 @@ def build_sidecar(ledger_path: str, index_path: str, embed_fn, rebuild: bool) ->
         json.dump(payload, f)
     os.replace(tmp_path, index_path)
     return payload
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rebuild", action="store_true",
+                        help="Force re-embed even if ledger hash matches.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Skip API calls; write zero-vector sidecar.")
+    args = parser.parse_args(argv)
+
+    # Import lazily so tests don't need OPENAI_API_KEY.
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from email_generator import (
+        CAREER_LEDGER_PATH,
+        CAREER_LEDGER_INDEX_PATH,
+    )
+
+    if args.dry_run:
+        embed_fn = None
+    else:
+        from openai import OpenAI
+        client = OpenAI()
+        def embed_fn(text: str) -> list[float]:
+            resp = client.embeddings.create(model=_EMBEDDING_MODEL, input=text)
+            return resp.data[0].embedding
+
+    t0 = time.time()
+    payload = build_sidecar(
+        ledger_path=CAREER_LEDGER_PATH,
+        index_path=CAREER_LEDGER_INDEX_PATH,
+        embed_fn=embed_fn,
+        rebuild=args.rebuild,
+    )
+    n = len(payload.get("achievements", []))
+    print(f"Indexed {n} achievements in {time.time() - t0:.1f}s -> {CAREER_LEDGER_INDEX_PATH}")
+
+
+if __name__ == "__main__":
+    main()
