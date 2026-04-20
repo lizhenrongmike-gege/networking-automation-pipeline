@@ -20,6 +20,15 @@ from datetime import datetime, timezone
 
 import yaml
 
+# Import shared constants from email_generator so there's one source of truth.
+_sys = sys
+_sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from email_generator import (
+    _EMBEDDING_MODEL,
+    _EMBEDDING_DIM,
+    _INDEX_SCHEMA_VERSION as _SCHEMA,
+)
+
 
 def sha256_of_file(path: str) -> str:
     h = hashlib.sha256()
@@ -69,21 +78,18 @@ def build_sidecar(ledger_path: str, index_path: str, embed_fn, rebuild: bool) ->
     rebuild:  if False and the sidecar's ledger_sha256 matches the ledger,
               skip rewriting and return the existing payload.
     """
-    _EMBEDDING_DIM = 1536
-    _EMBEDDING_MODEL = "text-embedding-3-small"
-    _SCHEMA = 1
-
     ledger_hash = sha256_of_file(ledger_path)
     if not rebuild and os.path.exists(index_path):
         try:
-            existing = json.loads(open(index_path).read())
+            with open(index_path, "r", encoding="utf-8") as _f:
+                existing = json.load(_f)
             if existing.get("ledger_sha256") == ledger_hash \
                     and existing.get("schema_version") == _SCHEMA \
                     and existing.get("embedding_model") == _EMBEDDING_MODEL:
                 print("up to date, skipping.")
                 return existing
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"existing sidecar unreadable, rebuilding: {e}")
 
     with open(ledger_path, "r", encoding="utf-8") as f:
         ledger = yaml.safe_load(f)

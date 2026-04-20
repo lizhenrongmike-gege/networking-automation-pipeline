@@ -101,3 +101,58 @@ def test_build_sidecar_dry_run_writes_no_api(tmp_path, monkeypatch):
     assert entry["role"] == "R1"
     assert "Did a thing" in entry["summary_text"]
     assert entry["embedding"] == [0.0] * 1536
+
+
+def test_build_sidecar_skips_when_hash_matches(tmp_path):
+    from scripts.build_ledger_index import build_sidecar
+    ledger_path = tmp_path / "ledger.yaml"
+    ledger_path.write_text(
+        "work_experience:\n"
+        "- role: R\n"
+        "  company: C\n"
+        "  achievements:\n"
+        "  - id: w1\n"
+        "    action: Did.\n"
+        "    keywords_natural: []\n"
+        "independent_projects: []\n"
+    )
+    index_path = tmp_path / "idx.json"
+
+    calls = {"n": 0}
+    def counting_embed(_text):
+        calls["n"] += 1
+        return [0.1] * 1536
+
+    build_sidecar(str(ledger_path), str(index_path), counting_embed, rebuild=False)
+    assert calls["n"] == 1
+    build_sidecar(str(ledger_path), str(index_path), counting_embed, rebuild=False)
+    assert calls["n"] == 1  # second call skipped
+
+
+def test_build_sidecar_rebuilds_on_model_mismatch(tmp_path):
+    import json
+    from scripts.build_ledger_index import build_sidecar, sha256_of_file
+    ledger_path = tmp_path / "ledger.yaml"
+    ledger_path.write_text(
+        "work_experience:\n"
+        "- role: R\n"
+        "  company: C\n"
+        "  achievements:\n"
+        "  - id: w1\n"
+        "    action: Did.\n"
+        "    keywords_natural: []\n"
+        "independent_projects: []\n"
+    )
+    index_path = tmp_path / "idx.json"
+    # Pre-populate with wrong model but correct hash.
+    index_path.write_text(json.dumps({
+        "schema_version": 1,
+        "ledger_sha256": sha256_of_file(str(ledger_path)),
+        "embedding_model": "text-embedding-3-large",
+        "embedding_dim": 1536,
+        "built_at": "2026-04-19T00:00:00+00:00",
+        "achievements": [],
+    }))
+    build_sidecar(str(ledger_path), str(index_path), embed_fn=None, rebuild=False)
+    data = json.loads(index_path.read_text())
+    assert data["embedding_model"] == "text-embedding-3-small"
