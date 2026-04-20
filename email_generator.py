@@ -1005,7 +1005,7 @@ PERSONA: {persona}
                                   research_brief: dict = None) -> dict:
         bundle = self.summarize_recipient(recipient, jd_data, research_brief or {})
         flavor = _pick_flavor(recipient)
-        achievement = self._select_proof_point(jd_data, extra_keywords=list(bundle.topical_overlap_keywords))
+        achievement = self._select_proof_point_semantic(jd_data, bundle)
         draft = self.compose_email(
             bundle=bundle,
             persona=persona,

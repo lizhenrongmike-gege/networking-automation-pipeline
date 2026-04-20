@@ -722,3 +722,49 @@ def test_semantic_selector_blend_weights_applied(monkeypatch):
     bundle = _fake_bundle(quote="passage")
     out = gen._select_proof_point_semantic(jd, bundle)
     assert "SemCo" in out
+
+
+# ─── Task 10: two-layer path invokes semantic selector ───────────────────────
+
+def test_two_layer_path_uses_semantic_selector():
+    gen = _make_generator()
+
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+    )
+    fake_draft = EmailDraft(
+        subject="s", icebreaker="ice.", proof_line="At Acme, I shipped X.", ask="ask?",
+    )
+    contact = {
+        "persona": "hiring_manager", "active_hiring_signal": False,
+        "first_name": "A", "last_name": "B", "enriched_company": "Klarity",
+    }
+    jd = {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []}
+
+    sem_calls = []
+    kw_calls = []
+
+    def _fake_semantic(self, jd_data, bundle):
+        sem_calls.append((jd_data, bundle))
+        return "At Acme, I shipped X"
+
+    def _fake_keyword(self, jd_data, extra_keywords=None):
+        kw_calls.append((jd_data, extra_keywords))
+        return "SHOULD-NOT-BE-USED"
+
+    with patch.object(EmailGenerator, "_select_proof_point_semantic", _fake_semantic), \
+         patch.object(EmailGenerator, "_select_proof_point", _fake_keyword), \
+         patch("email_generator._call_layer1_llm", return_value=fake_bundle), \
+         patch("email_generator._call_layer2_llm", return_value=fake_draft):
+        gen.generate_email("hiring_manager", jd, contact, research_brief={})
+
+    assert len(sem_calls) == 1, "semantic selector must be called exactly once on two-layer path"
+    assert sem_calls[0][1] is fake_bundle
+    assert kw_calls == [], "keyword selector must not be called on two-layer path"

@@ -16,3 +16,5 @@ def _point_career_ledger_path(monkeypatch):
     )
     if os.path.exists(repo_ledger):
         monkeypatch.setattr(eg, "CAREER_LEDGER_PATH", repo_ledger)
+        repo_index = os.path.join(os.path.dirname(repo_ledger), "career_ledger.index.json")
+        monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", repo_index)
