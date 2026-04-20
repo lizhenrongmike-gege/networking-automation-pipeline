@@ -620,3 +620,105 @@ def test_embed_text_calls_openai_with_expected_args(monkeypatch):
     assert vec == [0.1] * 1536
     assert captured["model"] == "text-embedding-3-small"
     assert captured["input"] == "hello world"
+
+
+def _fake_bundle(quote="", focus="", challenge=""):
+    from email_generator import RecipientInsightBundle
+    return RecipientInsightBundle.model_validate({
+        "best_signal": "post_quote" if False else "role_and_company",  # literal requires a valid enum
+        "best_signal_quote": quote,
+        "best_signal_source": "fixture",
+        "current_focus": focus,
+        "inferred_challenge": challenge,
+        "topical_overlap_keywords": [],
+        "relevant_experience": [],
+        "hiring_signal": None,
+    })
+
+
+def _install_fixture_index(gen, entries):
+    """entries: list of (id, company, action, keywords, vector)."""
+    from email_generator import _LedgerIndex
+    gen._ledger_index = _LedgerIndex(
+        ids=[e[0] for e in entries],
+        companies=[e[1] for e in entries],
+        achievements=[{"id": e[0], "role": "R", "company": e[1],
+                       "summary_text": "", "keywords_natural": list(e[3]),
+                       "action": e[2], "embedding": e[4]}
+                      for e in entries],
+        keywords=[{k.lower() for k in e[3]} for e in entries],
+        vectors=[e[4] for e in entries],
+    )
+
+
+def test_semantic_selector_picks_semantically_closest(monkeypatch):
+    gen = _make_generator()
+    _install_fixture_index(gen, entries=[
+        ("a1", "AgentCo", "Shipped an agent framework.",
+         {"agent", "python"}, [1.0, 0.0, 0.0]),
+        ("a2", "RiskCo", "Adjudicated KYC cases.",
+         {"kyc", "python"}, [0.0, 1.0, 0.0]),
+    ])
+    monkeypatch.setattr(gen, "_embed_text", lambda text: [1.0, 0.0, 0.0])
+    jd = {"core_skills": ["Python"], "domain_keywords": [],
+          "niche_tech_stack": [], "role_title": "Engineer"}
+    bundle = _fake_bundle(quote="agent framework for document workflows")
+    out = gen._select_proof_point_semantic(jd, bundle)
+    assert "AgentCo" in out and "agent framework" in out
+
+
+def test_semantic_selector_empty_passage_falls_back_to_jd(monkeypatch):
+    gen = _make_generator()
+    _install_fixture_index(gen, entries=[
+        ("a1", "AgentCo", "Shipped an agent framework.",
+         {"agent"}, [1.0, 0.0, 0.0]),
+    ])
+    def boom(_): raise AssertionError("embed should not be called on empty passage")
+    monkeypatch.setattr(gen, "_embed_text", boom)
+
+    bundle = _fake_bundle()
+    jd = {"core_skills": ["python"], "domain_keywords": [],
+          "niche_tech_stack": [], "role_title": "Engineer"}
+    gen.career_ledger = {"work_experience": [{
+        "role": "R", "company": "AgentCo",
+        "achievements": [{"action": "Shipped an agent framework.",
+                          "keywords_natural": ["agent", "python"]}],
+    }], "independent_projects": []}
+    out = gen._select_proof_point_semantic(jd, bundle)
+    assert "AgentCo" in out
+
+
+def test_semantic_selector_embed_failure_falls_back(monkeypatch):
+    gen = _make_generator()
+    _install_fixture_index(gen, entries=[
+        ("a1", "AgentCo", "Shipped an agent framework.",
+         {"agent", "python"}, [1.0, 0.0, 0.0]),
+    ])
+    def boom(_text): raise RuntimeError("embedding API down")
+    monkeypatch.setattr(gen, "_embed_text", boom)
+    gen.career_ledger = {"work_experience": [{
+        "role": "R", "company": "AgentCo",
+        "achievements": [{"action": "Shipped an agent framework.",
+                          "keywords_natural": ["python"]}],
+    }], "independent_projects": []}
+    jd = {"core_skills": ["python"], "domain_keywords": [],
+          "niche_tech_stack": [], "role_title": "Engineer"}
+    bundle = _fake_bundle(quote="some passage")
+    out = gen._select_proof_point_semantic(jd, bundle)
+    assert "AgentCo" in out
+
+
+def test_semantic_selector_blend_weights_applied(monkeypatch):
+    gen = _make_generator()
+    _install_fixture_index(gen, entries=[
+        ("a1", "SemCo", "Aligned with passage.",
+         set(), [1.0, 0.0, 0.0]),
+        ("a2", "JdCo", "Aligned with JD.",
+         {"python"}, [0.0, 1.0, 0.0]),
+    ])
+    monkeypatch.setattr(gen, "_embed_text", lambda text: [1.0, 0.0, 0.0])
+    jd = {"core_skills": ["python"], "domain_keywords": [],
+          "niche_tech_stack": [], "role_title": "Engineer"}
+    bundle = _fake_bundle(quote="passage")
+    out = gen._select_proof_point_semantic(jd, bundle)
+    assert "SemCo" in out

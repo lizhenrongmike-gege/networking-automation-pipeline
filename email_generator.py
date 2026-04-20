@@ -505,6 +505,71 @@ class EmailGenerator:
 
         return self._format_proof_line(ach, company)
 
+    def _select_proof_point_semantic(self, jd_data: dict, bundle) -> str:
+        """Blend semantic similarity (icebreaker ↔ achievement) with JD-keyword score.
+
+        On empty passage or embedding error, falls through to _select_proof_point.
+        """
+        passage = " ".join(p for p in (
+            getattr(bundle, "best_signal_quote", "") or "",
+            getattr(bundle, "current_focus", "") or "",
+            getattr(bundle, "inferred_challenge", "") or "",
+        ) if p).strip()
+
+        if not passage:
+            return self._select_proof_point(jd_data)
+
+        try:
+            ice_vec = self._embed_text(passage)
+        except Exception as e:
+            print(f"   [SemanticProof] embedding failed, falling back: {e}")
+            return self._select_proof_point(jd_data)
+
+        idx = self._get_ledger_index()
+        sem_raw = {aid: max(0.0, _cosine_sim(ice_vec, vec))
+                   for aid, vec in zip(idx.ids, idx.vectors)}
+        sem_max = max(sem_raw.values(), default=0.0)
+        sem_norm = {k: (v / sem_max if sem_max > 0 else 0.0)
+                    for k, v in sem_raw.items()}
+
+        jd_raw = self._jd_keyword_scores(jd_data)
+        jd_max = max(jd_raw.values(), default=0)
+        jd_norm = {k: (v / jd_max if jd_max > 0 else 0.0)
+                   for k, v in jd_raw.items()}
+
+        final = {aid: _ALPHA * sem_norm.get(aid, 0.0)
+                      + _BETA * jd_norm.get(aid, 0.0)
+                 for aid in idx.ids}
+        if not final:
+            return self._select_proof_point(jd_data)
+
+        top_id = max(final, key=final.get)
+        pos = idx.ids.index(top_id)
+        ach = idx.achievements[pos]
+        company = idx.companies[pos]
+
+        # Lookup action from ledger by id (sidecar stores summary_text, not action).
+        action = None
+        for role_entry in self.career_ledger.get('work_experience', []):
+            for a in role_entry.get('achievements', []):
+                if a.get('id') == top_id:
+                    action = a
+                    break
+            if action is not None:
+                break
+        if action is None:
+            for proj in self.career_ledger.get('independent_projects', []):
+                for a in proj.get('achievements', []):
+                    if a.get('id') == top_id:
+                        action = a
+                        break
+                if action is not None:
+                    break
+        if action is None:
+            action = {"action": ach.get("action") or ach.get("summary_text", "")}
+
+        return self._format_proof_line(action, company)
+
     # ─── Layer 1 (two-layer path) ───────────────────────────────────────────
     def summarize_recipient(self, contact: dict, jd_data: dict, research_brief: dict) -> RecipientInsightBundle:
         """Emit a RecipientInsightBundle for a contact.
