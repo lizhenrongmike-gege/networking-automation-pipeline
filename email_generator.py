@@ -377,6 +377,27 @@ class EmailGenerator:
         return self._ledger_index
 
     # ─── Achievement selection ──────────────────────────────────────────────
+
+    def _jd_keyword_scores(self, jd_data: dict) -> dict[str, int]:
+        """Score achievements by JD keyword intersection over loaded index.
+
+        Returns a dict mapping achievement ID to intersection count.
+        """
+        jd_keywords = set()
+        for field in ('core_skills', 'domain_keywords', 'niche_tech_stack'):
+            for kw in jd_data.get(field, []) or []:
+                jd_keywords.add(kw.lower().strip())
+        for word in (jd_data.get('role_title', '') or '').lower().split():
+            if word not in ('senior', 'junior', 'lead', 'the', 'a', 'an',
+                            'of', 'at', 'for', 'and', 'in'):
+                jd_keywords.add(word)
+
+        idx = self._get_ledger_index()
+        return {
+            aid: len(jd_keywords & kws)
+            for aid, kws in zip(idx.ids, idx.keywords)
+        }
+
     def _scored_achievements(self, jd_data: dict, extra_keywords=None):
         jd_keywords = set()
         for field in ['core_skills', 'domain_keywords', 'niche_tech_stack']:

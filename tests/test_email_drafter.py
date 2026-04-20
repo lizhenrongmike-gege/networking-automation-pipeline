@@ -542,3 +542,36 @@ def test_format_proof_line_empty_action_returns_empty():
     gen = _make_generator()
     assert gen._format_proof_line({"action": ""}, company="Acme") == ""
     assert gen._format_proof_line({}, company="Acme") == ""
+
+
+# ─── Task 7: _jd_keyword_scores over loaded index ──────────────────────────
+
+def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
+    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    import email_generator as eg
+
+    sidecar = tmp_path / "idx.json"
+    import hashlib as _h, json as _j
+    ledger_hash = _h.sha256(open(CAREER_LEDGER_PATH, "rb").read()).hexdigest()
+    _j.dump({
+        "schema_version": 1,
+        "ledger_sha256": ledger_hash,
+        "embedding_model": "text-embedding-3-small",
+        "embedding_dim": 1536,
+        "built_at": "2026-04-19T00:00:00+00:00",
+        "achievements": [
+            {"id": "a1", "role": "R", "company": "C",
+             "summary_text": "", "keywords_natural": ["python", "api"],
+             "embedding": [0.0] * 1536},
+            {"id": "a2", "role": "R", "company": "C",
+             "summary_text": "", "keywords_natural": ["marketing"],
+             "embedding": [0.0] * 1536},
+        ],
+    }, open(sidecar, "w"))
+    monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
+    gen = EmailGenerator()
+
+    jd = {"core_skills": ["Python", "API"], "domain_keywords": [],
+          "niche_tech_stack": [], "role_title": "Engineer"}
+    scores = gen._jd_keyword_scores(jd)
+    assert scores == {"a1": 2, "a2": 0}
