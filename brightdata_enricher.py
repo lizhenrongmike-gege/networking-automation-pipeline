@@ -18,9 +18,15 @@ Flow:
 
 import os
 import time
+from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
 
 import requests
+
+_POST_MAX_AGE_DAYS = 30
+_POST_MAX_COUNT = 8
+_POST_TEXT_CAP = 500
+_EXCLUDE_INTERACTIONS = ("likes", "liked", "reacted", "commented", "commented on", "follows", "followed")
 
 from enrichment_router import (
     CircuitBreaker,
@@ -191,6 +197,66 @@ class BrightDataEnrichmentRoute(EnrichmentRoute):
 
         print(f"   [BrightData] Timed out waiting for snapshot {snapshot_id}")
         return None
+
+    def fetch_posts(self, contact: Dict) -> Optional[Dict]:
+        """Posts-only fetch. Returns {"post_items": [...], "recent_activity": str} or None on failure."""
+        url = contact.get("linkedin_url", "")
+        username = _extract_linkedin_username(url)
+        if not username:
+            return None
+        canonical = f"https://www.linkedin.com/in/{username}"
+        try:
+            snap_id = self._trigger_snapshot(canonical)
+            if not snap_id:
+                self._circuit_breaker.record_failure()
+                return None
+            raw = self._poll_snapshot(snap_id)
+        except Exception as e:
+            self._circuit_breaker.record_failure()
+            print(f"   [brightdata posts] {username}: {e}")
+            return None
+        if not raw:
+            self._circuit_breaker.record_failure()
+            return None
+        self._circuit_breaker.record_success()
+        self._rate_limiter.record_use()
+        self._quota.record_use()
+        activity = raw.get("activity") or []
+        return self._filter_posts(activity)
+
+    def _filter_posts(self, activity: List[Dict]) -> Dict:
+        """Filter activity to recent originals/own-reshares.
+
+        Uses LinkedIn snowflake IDs for absolute timestamps:
+            post_time_utc = (int(id) >> 22) / 1000 seconds since Unix epoch.
+        """
+        cutoff = datetime.now(tz=timezone.utc) - timedelta(days=_POST_MAX_AGE_DAYS)
+        kept: List[Dict] = []
+        for e in activity or []:
+            pid = e.get("id")
+            if not pid:
+                continue
+            try:
+                ts = datetime.fromtimestamp((int(pid) >> 22) / 1000, tz=timezone.utc)
+            except (ValueError, TypeError):
+                continue
+            if ts < cutoff:
+                continue
+            interaction = (e.get("interaction") or "").lower()
+            if any(tok in interaction for tok in _EXCLUDE_INTERACTIONS):
+                continue
+            title = (e.get("title") or "")[:_POST_TEXT_CAP]
+            kept.append({
+                "id": str(pid),
+                "title": title,
+                "link": e.get("link") or "",
+                "interaction": e.get("interaction") or "",
+                "ts_iso": ts.isoformat(),
+            })
+            if len(kept) >= _POST_MAX_COUNT:
+                break
+        recent_activity = " || ".join(k["title"] for k in kept)
+        return {"post_items": kept, "recent_activity": recent_activity}
 
     @staticmethod
     def _extract_company_str(value) -> str:

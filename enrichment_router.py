@@ -323,49 +323,46 @@ class EnrichmentRouter:
         self._stats["snippet_only"] = {"success": 0, "fail": 0}
 
     def _auto_configure_routes(self) -> List[EnrichmentRoute]:
-        routes: List[EnrichmentRoute] = []
+        from apify_enricher import ApifyProfileRoute
+        from brightdata_enricher import BrightDataEnrichmentRoute
 
-        # Bright Data REST route (primary — no LinkedIn account needed)
-        if os.getenv("BRIGHTDATA_API_TOKEN"):
-            try:
-                from brightdata_enricher import BrightDataEnrichmentRoute
-                routes.append(BrightDataEnrichmentRoute())
-                print("   [EnrichmentRouter] BrightData REST route enabled.")
-            except ImportError:
-                print("   [EnrichmentRouter] brightdata_enricher not available, skipping.")
+        self._apify_route = ApifyProfileRoute()
+        self._brightdata_route = BrightDataEnrichmentRoute()
+        routes: List[EnrichmentRoute] = []  # legacy list; empty unless ENABLE_LEGACY_ROUTES=true
 
-        # Bright Data MCP route (parallel — same token, richer data potential)
-        if os.getenv("BRIGHTDATA_API_TOKEN"):
-            try:
-                from brightdata_mcp_enricher import BrightDataMCPEnrichmentRoute
-                routes.append(BrightDataMCPEnrichmentRoute())
-                print("   [EnrichmentRouter] BrightData MCP route enabled.")
-            except ImportError:
-                print("   [EnrichmentRouter] brightdata_mcp_enricher not available, skipping.")
+        if os.getenv("ENABLE_LEGACY_ROUTES", "false").lower() == "true":
+            # Bright Data MCP route (parallel — same token, richer data potential)
+            if os.getenv("BRIGHTDATA_API_TOKEN"):
+                try:
+                    from brightdata_mcp_enricher import BrightDataMCPEnrichmentRoute
+                    routes.append(BrightDataMCPEnrichmentRoute())
+                    print("   [EnrichmentRouter] BrightData MCP route enabled.")
+                except ImportError:
+                    print("   [EnrichmentRouter] brightdata_mcp_enricher not available, skipping.")
 
-        # MCP route (requires LinkedIn account + MCP server)
-        if is_route_enabled("linkedin_mcp"):
-            try:
-                from linkedin_enricher import MCPEnrichmentRoute
-                routes.append(MCPEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] linkedin_enricher not available, skipping.")
+            # MCP route (requires LinkedIn account + MCP server)
+            if is_route_enabled("linkedin_mcp"):
+                try:
+                    from linkedin_enricher import MCPEnrichmentRoute
+                    routes.append(MCPEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] linkedin_enricher not available, skipping.")
 
-        # Voyager route (requires LINKEDIN_EMAIL)
-        if os.getenv("LINKEDIN_EMAIL"):
-            try:
-                from voyager_enricher import VoyagerEnrichmentRoute
-                routes.append(VoyagerEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] voyager_enricher not available, skipping.")
+            # Voyager route (requires LINKEDIN_EMAIL)
+            if os.getenv("LINKEDIN_EMAIL"):
+                try:
+                    from voyager_enricher import VoyagerEnrichmentRoute
+                    routes.append(VoyagerEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] voyager_enricher not available, skipping.")
 
-        # Paid API route (requires PAID_ENRICHMENT_API_KEY)
-        if os.getenv("PAID_ENRICHMENT_API_KEY"):
-            try:
-                from paid_api_enricher import PaidAPIEnrichmentRoute
-                routes.append(PaidAPIEnrichmentRoute())
-            except ImportError:
-                print("   [EnrichmentRouter] paid_api_enricher not available, skipping.")
+            # Paid API route (requires PAID_ENRICHMENT_API_KEY)
+            if os.getenv("PAID_ENRICHMENT_API_KEY"):
+                try:
+                    from paid_api_enricher import PaidAPIEnrichmentRoute
+                    routes.append(PaidAPIEnrichmentRoute())
+                except ImportError:
+                    print("   [EnrichmentRouter] paid_api_enricher not available, skipping.")
 
         return routes
 
@@ -405,15 +402,90 @@ class EnrichmentRouter:
 
         return {}, "snippet_only"
 
-    def enrich_contacts(self, contacts: List[Dict]) -> List[Dict]:
-        """Enrich a list of contacts using parallel requests."""
+    def _enrich_split(self, contact: Dict, *, target_company: str, target_slug: str,
+                      company_url: str) -> Tuple[Optional[Dict], str]:
+        """Split enrichment: apify profile (required) + brightdata posts (optional)."""
+        from enrichment_gates import (
+            gate_company_match,
+            gate_bc_alumni,
+            gate_hm_seniority,
+            detect_active_hiring_signal,
+        )
+
+        profile = self._apify_route.enrich_one(contact)
+        if not profile:
+            return None, "apify_failed"
+
+        merged = dict(profile)
+        merged["_filtered_out"] = False
+
+        # Gate A — company match
+        preview = {**contact, **profile}
+        result_a = gate_company_match(preview, target_company=target_company,
+                                      target_slug=target_slug, company_url=company_url)
+        if not result_a["passed"]:
+            merged["_filtered_out"] = True
+            merged["_filter_reason"] = result_a["reason"]
+            return merged, "apify_only_filtered"
+        if result_a["reason"] == "concurrent":
+            merged["current_company"] = result_a.get("enriched_company", merged.get("current_company"))
+            merged["current_title"] = result_a.get("enriched_title", merged.get("current_title"))
+
+        # Gate B — BC alumni (only for bc_alumni persona)
+        if contact.get("persona") == "bc_alumni":
+            result_b = gate_bc_alumni(profile)
+            if not result_b["passed"]:
+                merged["_filtered_out"] = True
+                merged["_filter_reason"] = result_b["reason"]
+                return merged, "apify_only_filtered"
+
+        # Gate C — HM seniority (only for hiring_manager persona)
+        if contact.get("persona") == "hiring_manager":
+            result_c = gate_hm_seniority(profile)
+            merged["seniority_signals"] = result_c.get("signals", [])
+            if not result_c["passed"]:
+                merged["persona"] = result_c["demote_to"]
+                merged["_demoted_from"] = "hiring_manager"
+
+        # Step 3: BrightData posts (optional)
+        if os.getenv("ENABLE_POSTS_ENRICHMENT", "true").lower() == "true":
+            posts = self._brightdata_route.fetch_posts(contact)
+            if posts:
+                merged["recent_activity"] = posts.get("recent_activity", "")
+                merged["post_items"] = posts.get("post_items", [])
+            else:
+                merged["recent_activity"] = ""
+                merged["post_items"] = []
+        else:
+            merged["recent_activity"] = ""
+            merged["post_items"] = []
+
+        # Step 4: Active-hiring signal detection (pure, cheap).
+        signal = detect_active_hiring_signal(merged)
+        merged["active_hiring_signal"] = signal is not None
+        merged["hiring_signal_post"] = signal or {}
+
+        return merged, "split"
+
+    def enrich_contacts(self, contacts: List[Dict], *, target_company: str = "",
+                        target_slug: str = "", company_url: str = "") -> List[Dict]:
+        """Enrich a list of contacts using the split pipeline.
+
+        target_company / target_slug / company_url are required for the validation gates.
+        Defaults keep tests/legacy callers working but in prod they must be supplied.
+        """
         enriched_total = 0
 
         def _enrich_one_contact(contact):
             url = contact.get("linkedin_url", "")
             if not _extract_linkedin_username(url):
                 return None
-            result, used_route = self._enrich_with_fallback(contact)
+            result, used_route = self._enrich_split(
+                contact,
+                target_company=target_company,
+                target_slug=target_slug,
+                company_url=company_url,
+            )
             return (contact, result, used_route)
 
         with ThreadPoolExecutor(max_workers=5) as pool:
@@ -424,32 +496,39 @@ class EnrichmentRouter:
             if outcome is None:
                 continue
             contact, result, used_route = outcome
+            if result is None:
+                self._stats.setdefault(used_route, {"success": 0, "fail": 0})["fail"] += 1
+                continue
 
-            if result:
-                contact["name"] = result.get("full_name") or contact.get("name")
-                contact["first_name"] = result.get("first_name") or contact.get("first_name", "")
-                contact["last_name"] = result.get("last_name") or contact.get("last_name", "")
-                contact["enriched_title"] = result.get("current_title", "")
-                contact["enriched_company"] = result.get("current_company", "")
-                contact["headline"] = result.get("headline", "")
-                contact["about"] = result.get("about", "")
-                contact["city"] = result.get("location") or contact.get("city", "")
-                contact["schools"] = result.get("schools", [])
-                contact["is_boston_college_alum"] = result.get("is_boston_college_alum", False)
-                contact["enrichment_text"] = result.get("experience_summary", "")
-                contact["recent_activity"] = result.get("recent_activity", "")
-                contact["_enriched"] = True
-                contact["_enriched_by"] = used_route
-                _log_fill_rate(contact, used_route)
-                enriched_total += 1
-                self._stats[used_route]["success"] += 1
-                headline_short = (contact.get('headline') or '')[:60]
-                print(f"   [Enriched/{used_route}] {contact.get('name')} — "
-                      f"{contact.get('enriched_title')} at {contact.get('enriched_company')} | "
-                      f"{contact.get('city')} | Schools: {', '.join(contact.get('schools', [])) or 'N/A'}"
-                      f"{' | Headline: ' + headline_short if headline_short else ''}")
-            else:
-                self._stats["snippet_only"]["success"] += 1
+            self._stats.setdefault(used_route, {"success": 0, "fail": 0})["success"] += 1
+            contact["name"] = result.get("full_name") or contact.get("name")
+            contact["first_name"] = result.get("first_name") or contact.get("first_name", "")
+            contact["last_name"] = result.get("last_name") or contact.get("last_name", "")
+            contact["enriched_title"] = result.get("current_title", "")
+            contact["enriched_company"] = result.get("current_company", "")
+            contact["current_company_slug"] = result.get("current_company_slug", "")
+            contact["headline"] = result.get("headline", "")
+            contact["about"] = result.get("about", "")
+            contact["city"] = result.get("location") or contact.get("city", "")
+            contact["schools"] = result.get("schools", [])
+            contact["is_boston_college_alum"] = result.get("is_boston_college_alum", False)
+            contact["enrichment_text"] = result.get("experience_summary", "")
+            contact["recent_activity"] = result.get("recent_activity", "")
+            contact["post_items"] = result.get("post_items", [])
+            contact["seniority_signals"] = result.get("seniority_signals", [])
+            contact["active_hiring_signal"] = result.get("active_hiring_signal", False)
+            contact["hiring_signal_post"] = result.get("hiring_signal_post", {})
+            contact["_enriched"] = True
+            contact["_enriched_by"] = used_route
+            if result.get("persona"):
+                contact["persona"] = result["persona"]
+            if result.get("_demoted_from"):
+                contact["_demoted_from"] = result["_demoted_from"]
+            if result.get("_filtered_out"):
+                contact["_filtered_out"] = True
+                contact["_filter_reason"] = result.get("_filter_reason", "")
+            _log_fill_rate(contact, used_route)
+            enriched_total += 1
 
         self._print_summary(len(contacts), enriched_total)
         return contacts
