@@ -182,6 +182,24 @@ This lets you run with only the routes you actually have API keys for. See `rout
 
 ---
 
+## Ledger semantic index
+
+The email drafter's proof-point selector uses a cached embedding index of
+`career_ledger.yaml`. After editing the ledger, rebuild the index:
+
+```
+python scripts/build_ledger_index.py
+```
+
+This is safe to re-run; it is a no-op if the ledger hash hasn't changed.
+Pass `--rebuild` to force re-embedding. Pass `--dry-run` to skip API calls
+(writes zero-vector placeholders — useful for CI or testing wiring).
+
+The index lives next to the ledger (path resolved from `CAREER_LEDGER_PATH` /
+`CAREER_LEDGER_INDEX_PATH` env vars).
+
+---
+
 ## Documentation
 
 - [`docs/PIPELINE_ITERATION_REPORT.md`](docs/PIPELINE_ITERATION_REPORT.md) — Full development history: every problem encountered and how it was solved.
