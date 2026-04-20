@@ -520,3 +520,25 @@ def test_get_ledger_index_loads_and_memoizes(tmp_path, monkeypatch):
     assert idx1.ids == ["dummy_1"]
     assert idx1.companies == ["C"]
     assert len(idx1.vectors[0]) == 1536
+
+
+# ─── _format_proof_line tests ───────────────────────────────────────────────
+
+def test_format_proof_line_strips_leading_I_and_prefixes():
+    gen = _make_generator()
+    ach = {"action": "I led a migration; it went well."}
+    out = gen._format_proof_line(ach, company="Acme")
+    assert out == "At Acme, I led a migration"
+
+
+def test_format_proof_line_lowercases_first_letter():
+    gen = _make_generator()
+    ach = {"action": "Led a migration."}
+    out = gen._format_proof_line(ach, company="Acme")
+    assert out == "At Acme, I led a migration"
+
+
+def test_format_proof_line_empty_action_returns_empty():
+    gen = _make_generator()
+    assert gen._format_proof_line({"action": ""}, company="Acme") == ""
+    assert gen._format_proof_line({}, company="Acme") == ""

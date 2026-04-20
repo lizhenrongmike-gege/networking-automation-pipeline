@@ -405,22 +405,12 @@ class EmailGenerator:
         scored.sort(key=lambda x: x[0], reverse=True)
         return scored
 
-    def _select_proof_point(self, jd_data: dict, extra_keywords=None) -> str:
-        """Pick the best JD-matched achievement and format one proof sentence.
+    def _format_proof_line(self, ach: dict, company: str) -> str:
+        """Format a single achievement into a proof sentence.
 
-        Uses the achievement's action + metric; no LLM paraphrasing.
+        Takes the action text, extracts the first independent clause, and
+        formats it as 'At {company}, I {sentence}'.
         """
-        scored = self._scored_achievements(jd_data, extra_keywords=extra_keywords)
-        if scored:
-            _, _, company, ach = scored[0]
-        else:
-            # Fallback: first achievement in first role
-            work = self.career_ledger.get('work_experience', [])
-            if not work or not work[0].get('achievements'):
-                return ""
-            company = work[0].get('company', '')
-            ach = work[0]['achievements'][0]
-
         action = (ach.get('action') or '').strip()
         if not action:
             return ""
@@ -441,7 +431,25 @@ class EmailGenerator:
         if sentence and sentence[0].isupper():
             sentence = sentence[0].lower() + sentence[1:]
 
-        return f"At {company}, I {sentence}."
+        return f"At {company}, I {sentence}"
+
+    def _select_proof_point(self, jd_data: dict, extra_keywords=None) -> str:
+        """Pick the best JD-matched achievement and format one proof sentence.
+
+        Uses the achievement's action + metric; no LLM paraphrasing.
+        """
+        scored = self._scored_achievements(jd_data, extra_keywords=extra_keywords)
+        if scored:
+            _, _, company, ach = scored[0]
+        else:
+            # Fallback: first achievement in first role
+            work = self.career_ledger.get('work_experience', [])
+            if not work or not work[0].get('achievements'):
+                return ""
+            company = work[0].get('company', '')
+            ach = work[0]['achievements'][0]
+
+        return self._format_proof_line(ach, company)
 
     # ─── Layer 1 (two-layer path) ───────────────────────────────────────────
     def summarize_recipient(self, contact: dict, jd_data: dict, research_brief: dict) -> RecipientInsightBundle:
