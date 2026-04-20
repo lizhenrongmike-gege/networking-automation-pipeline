@@ -575,3 +575,48 @@ def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
           "niche_tech_stack": [], "role_title": "Engineer"}
     scores = gen._jd_keyword_scores(jd)
     assert scores == {"a1": 2, "a2": 0}
+
+
+# ─── Task 8: Cosine similarity helper and _embed_text ───────────────────────
+
+def test_cosine_sim_orthogonal_vectors():
+    from email_generator import _cosine_sim
+    assert _cosine_sim([1.0, 0.0], [0.0, 1.0]) == 0.0
+
+
+def test_cosine_sim_identical_unit_vectors():
+    from email_generator import _cosine_sim
+    import math
+    v = [1.0 / math.sqrt(2), 1.0 / math.sqrt(2)]
+    assert abs(_cosine_sim(v, v) - 1.0) < 1e-9
+
+
+def test_cosine_sim_handles_zero_vector():
+    from email_generator import _cosine_sim
+    assert _cosine_sim([0.0, 0.0], [1.0, 0.0]) == 0.0
+
+
+def test_embed_text_calls_openai_with_expected_args(monkeypatch):
+    from email_generator import EmailGenerator
+    import email_generator as eg
+    captured = {}
+
+    class _FakeResp:
+        class _Item:
+            embedding = [0.1] * 1536
+        data = [_Item()]
+
+    class _FakeEmbeddings:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return _FakeResp()
+
+    class _FakeClient:
+        embeddings = _FakeEmbeddings()
+
+    monkeypatch.setattr(eg, "client", _FakeClient())
+    gen = EmailGenerator()
+    vec = gen._embed_text("hello world")
+    assert vec == [0.1] * 1536
+    assert captured["model"] == "text-embedding-3-small"
+    assert captured["input"] == "hello world"

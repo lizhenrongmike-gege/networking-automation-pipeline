@@ -1,6 +1,7 @@
 import os
 import json
 import yaml
+import math
 from dataclasses import dataclass
 from typing import List, Literal, Optional
 from openai import OpenAI
@@ -11,7 +12,10 @@ load_dotenv()
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-CAREER_LEDGER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "career_ledger.yaml")
+CAREER_LEDGER_PATH = os.getenv(
+    "CAREER_LEDGER_PATH",
+    "/Users/lizhenrong/Downloads/resume_tailoring_skill/career_ledger/career ledger.yaml",
+)
 
 CAREER_LEDGER_INDEX_PATH = os.getenv(
     "CAREER_LEDGER_INDEX_PATH",
@@ -32,6 +36,20 @@ class _LedgerIndex:
     achievements: list[dict]
     keywords: list[set]
     vectors: list[list[float]]
+
+
+def _cosine_sim(a: list[float], b: list[float]) -> float:
+    """Compute cosine similarity between two vectors."""
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / math.sqrt(na * nb)
 
 
 # First names that are clearly not real names — last-line-of-defense before email greeting
@@ -201,20 +219,28 @@ Rules:
 Never fabricate. Never paraphrase in `best_signal_quote`."""
 
 
-_LAYER1_MODEL = os.getenv("LAYER1_MODEL", "gpt-4o")
+_LAYER1_MODEL = os.getenv("LAYER1_MODEL", "gpt-4.1")
+
+
+def _supports_temperature(model: str) -> bool:
+    # GPT-5 and o-series reasoning models reject non-default temperature.
+    m = model.lower()
+    return not (m.startswith("gpt-5") or m.startswith("o1") or m.startswith("o3"))
 
 
 def _call_layer1_llm(system_prompt: str, user_prompt: str) -> RecipientInsightBundle:
     """Thin wrapper so tests can monkeypatch."""
-    response = client.beta.chat.completions.parse(
+    kwargs = dict(
         model=_LAYER1_MODEL,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         response_format=RecipientInsightBundle,
-        temperature=0.3,
     )
+    if _supports_temperature(_LAYER1_MODEL):
+        kwargs["temperature"] = 0.3
+    response = client.beta.chat.completions.parse(**kwargs)
     return response.choices[0].message.parsed
 
 
@@ -227,7 +253,7 @@ Hiring managers own the work, not the sourcing funnel. They respond to proof tha
 Output JSON with EXACTLY four slots:
 - subject: 2-6 words. Specific. No hype/urgency words.
 - icebreaker: 1-2 sentences, 20-35 words. MUST quote or closely paraphrase `bundle.best_signal_quote`. Anchor on the specific detail.
-- proof_line: 1 sentence, 20-35 words. Use the provided achievement_text verbatim, tied to one topical_overlap_keyword.
+- proof_line: 1 sentence, 20-35 words. Paraphrase achievement_text into natural prose — do NOT wrap it in quotation marks or parentheses. Preserve all facts, numbers, and the company name. Tie it to one topical_overlap_keyword.
 - ask: 1-2 sentences, 15-25 words. Ask for a short conversation on a topic from current_focus or inferred_challenge. NEVER "any roles that fit my background" or "be considered for the role". Offer an email-only alternative.
 
 Constraints:
@@ -240,7 +266,7 @@ Constraints:
 Output JSON with EXACTLY four slots:
 - subject: 2-6 words. MUST reference the role being hired (from bundle.hiring_signal.role_mentioned). Reframe as a question or pre-application note. Examples: "Founding SE — one question before applying", "Staff MLE role — quick context".
 - icebreaker: 1-2 sentences, 20-35 words. Must OPEN with a reference to the hiring post (e.g. "Saw your post about hiring..."), quote or paraphrase a specific line from bundle.hiring_signal.post_title_excerpt or bundle.best_signal_quote, and tie it to sender experience.
-- proof_line: 1 sentence, 20-35 words. Use achievement_text verbatim. The achievement should read as directly relevant to the role they posted about.
+- proof_line: 1 sentence, 20-35 words. Paraphrase achievement_text into natural prose — do NOT wrap it in quotation marks or parentheses. Preserve all facts, numbers, and the company name. The achievement should read as directly relevant to the role they posted about.
 - ask: 1-2 sentences, 15-25 words. MUST include the phrase "before I apply cold" or a close variant. Offer email-only alternative.
 
 Constraints:
@@ -255,7 +281,7 @@ Constraints:
 Output JSON with EXACTLY four slots:
 - subject: 2-6 words. Specific to role family + company. No vague "Opportunity" or "Interested in roles".
 - icebreaker: 1-2 sentences, 20-35 words. Reference something specific about their work or a recent company signal (bundle.best_signal_quote). Keep it brief — recruiters skim.
-- proof_line: 1 sentence, 20-35 words. Use achievement_text verbatim, mapped to the JD's role_title. Use one topical_overlap_keyword.
+- proof_line: 1 sentence, 20-35 words. Paraphrase achievement_text into natural prose — do NOT wrap it in quotation marks or parentheses. Preserve all facts, numbers, and the company name. Map it to the JD's role_title and use one topical_overlap_keyword.
 - ask: 1-2 sentences, 15-25 words. Ask whether the role family is open / growing / a fit. Asking "is this role still open?" is acceptable to a recruiter.
 
 Constraints:
@@ -266,20 +292,22 @@ Constraints:
 }
 
 
-_LAYER2_MODEL = os.getenv("LAYER2_MODEL", "gpt-4o")
+_LAYER2_MODEL = os.getenv("LAYER2_MODEL", "gpt-5")
 
 
 def _call_layer2_llm(system_prompt: str, user_prompt: str) -> EmailDraft:
     """Thin wrapper so tests can monkeypatch."""
-    response = client.beta.chat.completions.parse(
+    kwargs = dict(
         model=_LAYER2_MODEL,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         response_format=EmailDraft,
-        temperature=0.6,
     )
+    if _supports_temperature(_LAYER2_MODEL):
+        kwargs["temperature"] = 0.6
+    response = client.beta.chat.completions.parse(**kwargs)
     return response.choices[0].message.parsed
 
 
@@ -376,6 +404,11 @@ class EmailGenerator:
         )
         return self._ledger_index
 
+    def _embed_text(self, text: str) -> list[float]:
+        """Embed text using OpenAI's text-embedding-3-small model."""
+        resp = client.embeddings.create(model=_EMBEDDING_MODEL, input=text)
+        return list(resp.data[0].embedding)
+
     # ─── Achievement selection ──────────────────────────────────────────────
 
     def _jd_keyword_scores(self, jd_data: dict) -> dict[str, int]:
@@ -452,7 +485,7 @@ class EmailGenerator:
         if sentence and sentence[0].isupper():
             sentence = sentence[0].lower() + sentence[1:]
 
-        return f"At {company}, I {sentence}."
+        return f"At {company}, I {sentence}"
 
     def _select_proof_point(self, jd_data: dict, extra_keywords=None) -> str:
         """Pick the best JD-matched achievement and format one proof sentence.
