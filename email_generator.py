@@ -341,8 +341,13 @@ class EmailGenerator:
 
             if reason is None:
                 import hashlib
-                with open(CAREER_LEDGER_PATH, "rb") as f:
-                    ledger_hash = hashlib.sha256(f.read()).hexdigest()
+                try:
+                    with open(CAREER_LEDGER_PATH, "rb") as f:
+                        ledger_hash = hashlib.sha256(f.read()).hexdigest()
+                except Exception as e:
+                    reason = f"ledger unreadable: {e}"
+                    ledger_hash = None
+            if reason is None:
                 if payload.get("schema_version") != _INDEX_SCHEMA_VERSION:
                     reason = "schema version mismatch"
                 elif payload.get("embedding_model") != _EMBEDDING_MODEL:
