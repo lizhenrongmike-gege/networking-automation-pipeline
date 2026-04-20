@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 
@@ -37,3 +38,66 @@ def test_sha256_of_file_is_stable():
         assert h == hashlib.sha256(b"hello world").hexdigest()
     finally:
         os.unlink(path)
+
+
+def test_iter_achievements_covers_work_and_projects(tmp_path):
+    from scripts.build_ledger_index import iter_achievements
+    ledger = {
+        "work_experience": [
+            {"role": "R1", "company": "C1", "achievements": [
+                {"id": "w1", "action": "a", "keywords_natural": ["k"]},
+            ]},
+        ],
+        "independent_projects": [
+            {"project_name": "P1", "achievements": [
+                {"id": "p1", "action": "b", "keywords_natural": []},
+            ]},
+        ],
+    }
+    entries = list(iter_achievements(ledger))
+    assert len(entries) == 2
+    roles = [e[0] for e in entries]
+    companies = [e[1] for e in entries]
+    ids = [e[2]["id"] for e in entries]
+    assert "R1" in roles and "P1" in roles
+    assert "C1" in companies and "Independent" in companies
+    assert {"w1", "p1"} == set(ids)
+
+
+def test_build_sidecar_dry_run_writes_no_api(tmp_path, monkeypatch):
+    from scripts.build_ledger_index import build_sidecar
+
+    ledger_path = tmp_path / "ledger.yaml"
+    ledger_path.write_text(
+        "work_experience:\n"
+        "- role: R1\n"
+        "  company: C1\n"
+        "  achievements:\n"
+        "  - id: w1\n"
+        "    action: Did a thing.\n"
+        "    outcome: It worked.\n"
+        "    method: [Python]\n"
+        "    keywords_natural: [thing]\n"
+        "independent_projects: []\n"
+    )
+    index_path = tmp_path / "ledger.index.json"
+
+    build_sidecar(
+        ledger_path=str(ledger_path),
+        index_path=str(index_path),
+        embed_fn=None,
+        rebuild=False,
+    )
+
+    assert index_path.exists()
+    data = json.loads(index_path.read_text())
+    assert data["schema_version"] == 1
+    assert data["embedding_model"] == "text-embedding-3-small"
+    assert data["embedding_dim"] == 1536
+    assert len(data["achievements"]) == 1
+    entry = data["achievements"][0]
+    assert entry["id"] == "w1"
+    assert entry["company"] == "C1"
+    assert entry["role"] == "R1"
+    assert "Did a thing" in entry["summary_text"]
+    assert entry["embedding"] == [0.0] * 1536

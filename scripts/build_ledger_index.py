@@ -46,3 +46,76 @@ def compose_summary(ach: dict, role: str, company: str) -> str:
     if kws:
         parts.append(f"Tags: {', '.join(kws)}.")
     return " ".join(parts)
+
+
+def iter_achievements(ledger: dict):
+    """Yield (role, company, achievement_dict) tuples in ledger order."""
+    for role_entry in ledger.get("work_experience", []) or []:
+        role = role_entry.get("role", "")
+        company = role_entry.get("company", "")
+        for ach in role_entry.get("achievements", []) or []:
+            yield role, company, ach
+    for proj in ledger.get("independent_projects", []) or []:
+        role = proj.get("project_name", "")
+        for ach in proj.get("achievements", []) or []:
+            yield role, "Independent", ach
+
+
+def build_sidecar(ledger_path: str, index_path: str, embed_fn, rebuild: bool) -> dict:
+    """Build the sidecar and write it atomically. Returns the serialized dict.
+
+    embed_fn: callable(str) -> list[float] of length _EMBEDDING_DIM.
+              If None, emits zero vectors (dry run).
+    rebuild:  if False and the sidecar's ledger_sha256 matches the ledger,
+              skip rewriting and return the existing payload.
+    """
+    _EMBEDDING_DIM = 1536
+    _EMBEDDING_MODEL = "text-embedding-3-small"
+    _SCHEMA = 1
+
+    ledger_hash = sha256_of_file(ledger_path)
+    if not rebuild and os.path.exists(index_path):
+        try:
+            existing = json.loads(open(index_path).read())
+            if existing.get("ledger_sha256") == ledger_hash \
+                    and existing.get("schema_version") == _SCHEMA \
+                    and existing.get("embedding_model") == _EMBEDDING_MODEL:
+                print("up to date, skipping.")
+                return existing
+        except Exception:
+            pass
+
+    with open(ledger_path, "r", encoding="utf-8") as f:
+        ledger = yaml.safe_load(f)
+
+    achievements_out = []
+    for role, company, ach in iter_achievements(ledger):
+        summary = compose_summary(ach, role=role, company=company)
+        vec = embed_fn(summary) if embed_fn is not None else [0.0] * _EMBEDDING_DIM
+        if len(vec) != _EMBEDDING_DIM:
+            raise RuntimeError(
+                f"Embedding returned dim={len(vec)}, expected {_EMBEDDING_DIM}"
+            )
+        achievements_out.append({
+            "id": ach.get("id", ""),
+            "role": role,
+            "company": company,
+            "summary_text": summary,
+            "keywords_natural": list(ach.get("keywords_natural", []) or []),
+            "embedding": vec,
+        })
+
+    payload = {
+        "schema_version": _SCHEMA,
+        "ledger_sha256": ledger_hash,
+        "embedding_model": _EMBEDDING_MODEL,
+        "embedding_dim": _EMBEDDING_DIM,
+        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "achievements": achievements_out,
+    }
+
+    tmp_path = index_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.replace(tmp_path, index_path)
+    return payload
