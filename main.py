@@ -271,7 +271,11 @@ def process_batch(xlsx_filepath: str):
             # Smart routing: detect company size to choose search strategy
             prefer_linkedin = _detect_small_company(company, jd_text)
 
-            print("\n[2/4] Discovering Relevant Contacts (parallel)...")
+            hm_only = os.getenv("HM_ONLY") == "1"
+            if hm_only:
+                print("\n[2/4] Discovering Relevant Contacts (HM_ONLY mode — hiring_manager only)...")
+            else:
+                print("\n[2/4] Discovering Relevant Contacts (parallel)...")
 
             _common = dict(
                 prefer_linkedin=prefer_linkedin,
@@ -292,29 +296,30 @@ def process_batch(xlsx_filepath: str):
                     role_inferred_team=getattr(jd_data, 'role_inferred_team', ''),
                     company_domain=_extract_company_domain(raw_url),
                     **_common)
-                f_rec = pool.submit(_discover_with_tag, "REC",
-                    discoverer.find_recruiter,
-                    jd_data.company_name, jd_data.approximate_team_name,
-                    jd_data.domain_keywords, **_common)
-                f_br = pool.submit(_discover_with_tag, "PEER",
-                    discoverer.find_bridge_contact,
-                    jd_data.company_name, jd_data.approximate_team_name,
-                    getattr(jd_data, 'cross_functional_teams', []),
-                    jd_data.domain_keywords, **_common)
-                f_al = pool.submit(_discover_with_tag, "ALUM",
-                    discoverer.find_bc_alumni,
-                    jd_data.company_name, jd_data.domain_keywords, **_common)
-                f_ic = pool.submit(_discover_with_tag, "IC",
-                    discoverer.find_senior_ic,
-                    jd_data.company_name,
-                    jd_data.role_title.replace("Senior", "").strip(),
-                    jd_data.domain_keywords, **_common)
+                if not hm_only:
+                    f_rec = pool.submit(_discover_with_tag, "REC",
+                        discoverer.find_recruiter,
+                        jd_data.company_name, jd_data.approximate_team_name,
+                        jd_data.domain_keywords, **_common)
+                    f_br = pool.submit(_discover_with_tag, "PEER",
+                        discoverer.find_bridge_contact,
+                        jd_data.company_name, jd_data.approximate_team_name,
+                        getattr(jd_data, 'cross_functional_teams', []),
+                        jd_data.domain_keywords, **_common)
+                    f_al = pool.submit(_discover_with_tag, "ALUM",
+                        discoverer.find_bc_alumni,
+                        jd_data.company_name, jd_data.domain_keywords, **_common)
+                    f_ic = pool.submit(_discover_with_tag, "IC",
+                        discoverer.find_senior_ic,
+                        jd_data.company_name,
+                        jd_data.role_title.replace("Senior", "").strip(),
+                        jd_data.domain_keywords, **_common)
 
             managers = f_mgr.result()
-            recruiters = f_rec.result()
-            bridge_contacts = f_br.result()
-            alumni = f_al.result()
-            peers = f_ic.result()
+            recruiters = [] if hm_only else f_rec.result()
+            bridge_contacts = [] if hm_only else f_br.result()
+            alumni = [] if hm_only else f_al.result()
+            peers = [] if hm_only else f_ic.result()
             
             # Dedupe all discovered contacts by LinkedIn URL, tagging each with persona
             seen_urls = set()
@@ -341,7 +346,7 @@ def process_batch(xlsx_filepath: str):
 
             # Phase 2 Fallback: if total unique contacts < 5, do a broad search
             total_unique = sum(len(v) for v in persona_pools.values())
-            if total_unique < 5:
+            if total_unique < 5 and not hm_only:
                 print(f"\n   [Auto-Detect] Phase 1 found only {total_unique} contacts. Triggering Phase 2 broad search...")
                 broad_targets = discoverer.find_all_employees_broad(company, jd_text[:500], location=jd_data.location, is_remote=jd_data.is_remote, company_url=company_url)
                 for t in broad_targets:
@@ -354,8 +359,8 @@ def process_batch(xlsx_filepath: str):
                         seen_urls.add(url)
 
             # Balanced selection: alumni first, then round-robin across other personas
-            MAX_TOTAL = 10
-            MAX_PER_PERSONA = 3
+            MAX_TOTAL = int(os.getenv("MAX_TOTAL", "10"))
+            MAX_PER_PERSONA = int(os.getenv("MAX_PER_PERSONA", "3"))
             all_targets = []
 
             # Priority 1: BC alumni (warmest leads)

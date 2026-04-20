@@ -460,6 +460,10 @@ class EnrichmentRouter:
             merged["recent_activity"] = ""
             merged["post_items"] = []
 
+        print(f"   [split] {contact.get('name', '?')}: posts={len(merged['post_items'])}, "
+              f"about={len(merged.get('about') or '')} chars, "
+              f"headline={len(merged.get('headline') or '')} chars")
+
         # Step 4: Active-hiring signal detection (pure, cheap).
         signal = detect_active_hiring_signal(merged)
         merged["active_hiring_signal"] = signal is not None
