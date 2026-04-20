@@ -443,3 +443,80 @@ def test_ledger_index_dataclass_shape():
     )
     assert idx.ids == ["a"]
     assert idx.vectors[0][0] == 0.0
+
+
+# ─── Task 5: Lazy sidecar loader with hash validation ──────────────────────
+
+import json as _json
+import hashlib as _hashlib
+from pathlib import Path as _Path
+
+
+def _write_fake_sidecar(path, ledger_path, *, model="text-embedding-3-small",
+                       dim=1536, schema=1, bogus_hash=False):
+    ledger_bytes = open(ledger_path, "rb").read()
+    ledger_hash = _hashlib.sha256(ledger_bytes).hexdigest()
+    if bogus_hash:
+        ledger_hash = "0" * 64
+    payload = {
+        "schema_version": schema,
+        "ledger_sha256": ledger_hash,
+        "embedding_model": model,
+        "embedding_dim": dim,
+        "built_at": "2026-04-19T00:00:00+00:00",
+        "achievements": [{
+            "id": "dummy_1", "role": "R", "company": "C",
+            "summary_text": "s", "keywords_natural": ["k"],
+            "embedding": [0.0] * dim,
+        }],
+    }
+    _Path(path).write_text(_json.dumps(payload))
+
+
+def test_get_ledger_index_raises_when_missing(tmp_path, monkeypatch):
+    from email_generator import EmailGenerator
+    import email_generator as eg
+    monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(tmp_path / "nope.json"))
+    gen = EmailGenerator()
+    import pytest
+    with pytest.raises(RuntimeError, match="build_ledger_index"):
+        gen._get_ledger_index()
+
+
+def test_get_ledger_index_raises_on_hash_mismatch(tmp_path, monkeypatch):
+    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    import email_generator as eg
+    sidecar = tmp_path / "idx.json"
+    _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, bogus_hash=True)
+    monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
+    gen = EmailGenerator()
+    import pytest
+    with pytest.raises(RuntimeError, match="stale"):
+        gen._get_ledger_index()
+
+
+def test_get_ledger_index_raises_on_model_mismatch(tmp_path, monkeypatch):
+    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    import email_generator as eg
+    sidecar = tmp_path / "idx.json"
+    _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, model="text-embedding-3-large")
+    monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
+    gen = EmailGenerator()
+    import pytest
+    with pytest.raises(RuntimeError, match="stale|model"):
+        gen._get_ledger_index()
+
+
+def test_get_ledger_index_loads_and_memoizes(tmp_path, monkeypatch):
+    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    import email_generator as eg
+    sidecar = tmp_path / "idx.json"
+    _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH)
+    monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
+    gen = EmailGenerator()
+    idx1 = gen._get_ledger_index()
+    idx2 = gen._get_ledger_index()
+    assert idx1 is idx2
+    assert idx1.ids == ["dummy_1"]
+    assert idx1.companies == ["C"]
+    assert len(idx1.vectors[0]) == 1536

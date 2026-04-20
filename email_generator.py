@@ -321,6 +321,56 @@ class EmailGenerator:
             print(f"Warning: Could not load career_ledger.yaml: {e}")
             self.career_ledger = {}
 
+        self._ledger_index: _LedgerIndex | None = None
+
+    # ─── Ledger index (lazy) ────────────────────────────────────────────────
+    def _get_ledger_index(self) -> _LedgerIndex:
+        if self._ledger_index is not None:
+            return self._ledger_index
+
+        reason = None
+        payload = None
+        if not os.path.exists(CAREER_LEDGER_INDEX_PATH):
+            reason = f"sidecar not found at {CAREER_LEDGER_INDEX_PATH}"
+        else:
+            try:
+                with open(CAREER_LEDGER_INDEX_PATH, "r", encoding="utf-8") as f:
+                    payload = json.load(f)
+            except Exception as e:
+                reason = f"sidecar unreadable: {e}"
+
+            if reason is None:
+                import hashlib
+                with open(CAREER_LEDGER_PATH, "rb") as f:
+                    ledger_hash = hashlib.sha256(f.read()).hexdigest()
+                if payload.get("schema_version") != _INDEX_SCHEMA_VERSION:
+                    reason = "schema version mismatch"
+                elif payload.get("embedding_model") != _EMBEDDING_MODEL:
+                    reason = f"model mismatch (expected {_EMBEDDING_MODEL}, got {payload.get('embedding_model')})"
+                elif payload.get("embedding_dim") != _EMBEDDING_DIM:
+                    reason = f"dim mismatch (expected {_EMBEDDING_DIM}, got {payload.get('embedding_dim')})"
+                elif payload.get("ledger_sha256") != ledger_hash:
+                    reason = "stale sidecar (ledger hash mismatch)"
+
+        if reason is not None:
+            raise RuntimeError(
+                f"Ledger index stale or missing: {reason}. "
+                f"Run: python scripts/build_ledger_index.py"
+            )
+
+        ids, companies, achs, kws, vecs = [], [], [], [], []
+        for entry in payload["achievements"]:
+            ids.append(entry["id"])
+            companies.append(entry["company"])
+            achs.append(entry)
+            kws.append({k.lower() for k in entry.get("keywords_natural", [])})
+            vecs.append(entry["embedding"])
+        self._ledger_index = _LedgerIndex(
+            ids=ids, companies=companies, achievements=achs,
+            keywords=kws, vectors=vecs,
+        )
+        return self._ledger_index
+
     # ─── Achievement selection ──────────────────────────────────────────────
     def _scored_achievements(self, jd_data: dict, extra_keywords=None):
         jd_keywords = set()
