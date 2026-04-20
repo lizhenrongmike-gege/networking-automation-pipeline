@@ -14,7 +14,7 @@ client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 CAREER_LEDGER_PATH = os.getenv(
     "CAREER_LEDGER_PATH",
-    "/Users/lizhenrong/Downloads/resume_tailoring_skill/career_ledger/career ledger.yaml",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "career_ledger.yaml"),
 )
 
 CAREER_LEDGER_INDEX_PATH = os.getenv(
