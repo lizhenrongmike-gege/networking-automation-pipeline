@@ -137,6 +137,10 @@ class RecipientInsightBundle(BaseModel):
     topical_overlap_keywords: List[str] = Field(default_factory=list, description="1-3 terms in both recipient content and JD. Lowercase.")
     relevant_experience: List[RelevantExperience] = Field(default_factory=list, description="0-2 entries from recipient.experience ranked by JD overlap.")
     hiring_signal: Optional[HiringSignal] = None
+    icebreaker_text: str = Field(
+        default="",
+        description="Finished 1-2 sentence opener Layer 2 can use or refine; max 35 words.",
+    )
 
 
 class EmailDraft(BaseModel):
@@ -215,6 +219,7 @@ Rules:
 - `topical_overlap_keywords`: 1-3 lowercase terms present in BOTH recipient content AND JD.
 - `relevant_experience`: 0-2 entries from recipient.experience. `overlap_reason` max 15 words.
 - `hiring_signal`: populate when the flag is set; extract `role_mentioned` from post title.
+- `icebreaker_text`: write the finished 1-2 sentence opener using the selected best_signal_quote. This is the actual opener another model will read for experience matching. Keep it concrete, max 35 words.
 
 Never fabricate. Never paraphrase in `best_signal_quote`."""
 
@@ -339,8 +344,11 @@ def _split_sentences(text: str) -> list:
 
 class EmailGenerator:
     def __init__(self, user_profile_path: str = "user_profile.json"):
-        with open(user_profile_path, 'r') as f:
-            self.user_profile = json.load(f)
+        try:
+            with open(user_profile_path, 'r') as f:
+                self.user_profile = json.load(f)
+        except FileNotFoundError:
+            self.user_profile = {}
 
         try:
             with open(CAREER_LEDGER_PATH, 'r', encoding='utf-8') as f:
@@ -443,14 +451,15 @@ class EmailGenerator:
             if kw:
                 jd_keywords.add(kw.lower().strip())
 
+        career_ledger = getattr(self, "career_ledger", {}) or {}
         scored = []
-        for role_entry in self.career_ledger.get('work_experience', []):
+        for role_entry in career_ledger.get('work_experience', []):
             for ach in role_entry.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
                 if score > 0:
                     scored.append((score, role_entry.get('role', ''), role_entry.get('company', ''), ach))
-        for proj in self.career_ledger.get('independent_projects', []):
+        for proj in career_ledger.get('independent_projects', []):
             for ach in proj.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
@@ -497,7 +506,8 @@ class EmailGenerator:
             _, _, company, ach = scored[0]
         else:
             # Fallback: first achievement in first role
-            work = self.career_ledger.get('work_experience', [])
+            career_ledger = getattr(self, "career_ledger", {}) or {}
+            work = career_ledger.get('work_experience', [])
             if not work or not work[0].get('achievements'):
                 return ""
             company = work[0].get('company', '')
@@ -559,11 +569,12 @@ class EmailGenerator:
         return self._format_proof_line(action, company)
 
     def _find_achievement_by_id(self, ach_id: str) -> tuple[str, dict] | None:
-        for role in self.career_ledger.get("work_experience", []):
+        career_ledger = getattr(self, "career_ledger", {}) or {}
+        for role in career_ledger.get("work_experience", []):
             for ach in role.get("achievements", []):
                 if ach.get("id") == ach_id:
                     return role.get("company", ""), ach
-        for proj in self.career_ledger.get("independent_projects", []):
+        for proj in career_ledger.get("independent_projects", []):
             for ach in proj.get("achievements", []):
                 if ach.get("id") == ach_id:
                     return proj.get("project_name", proj.get("name", proj.get("company", ""))), ach
@@ -626,6 +637,7 @@ class EmailGenerator:
             f"active_hiring_signal: {bool(contact.get('active_hiring_signal'))}",
             f"hiring_signal_post: {json.dumps(contact.get('hiring_signal_post') or {}, ensure_ascii=False)}",
             f"Persona: {contact.get('persona','')}",
+            "Return `icebreaker_text` as finished opener prose, not notes.",
         ]
         return "\n".join(lines)
 
@@ -653,6 +665,7 @@ class EmailGenerator:
             topical_overlap_keywords=[],
             relevant_experience=[],
             hiring_signal=hiring_signal,
+            icebreaker_text=f"I saw your work as {title} at {company}.",
         )
 
     # ─── Layer 2 (two-layer path) ───────────────────────────────────────────

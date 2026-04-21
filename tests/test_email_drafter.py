@@ -42,6 +42,21 @@ def test_recipient_insight_bundle_minimal():
     assert b.hiring_signal is None
 
 
+def test_recipient_insight_bundle_accepts_icebreaker_text():
+    b = RecipientInsightBundle.model_validate({
+        "best_signal": "post_insight",
+        "best_signal_quote": "agent-per-workflow",
+        "best_signal_source": "post:1",
+        "current_focus": "agent workflows",
+        "inferred_challenge": "",
+        "topical_overlap_keywords": ["agent"],
+        "relevant_experience": [],
+        "hiring_signal": None,
+        "icebreaker_text": "Saw your point on agent-per-workflow systems. That maps to the SE role.",
+    })
+    assert b.icebreaker_text.startswith("Saw your point")
+
+
 def test_recipient_insight_bundle_rejects_unknown_signal():
     import pytest
     with pytest.raises(Exception):
@@ -105,8 +120,22 @@ from email_generator import EmailGenerator
 
 
 def _make_generator():
-    # EmailGenerator expects user_profile.json + career_ledger.yaml in repo root.
-    return EmailGenerator()
+    # The prompt-building tests only need the instance methods, not file-backed init.
+    gen = EmailGenerator.__new__(EmailGenerator)
+    gen.user_profile = {"name": "", "linkedin_url": "", "education": {}, "email": "", "phone": ""}
+    gen.career_ledger = {}
+    gen._ledger_index = None
+    return gen
+
+
+def test_layer1_prompt_requests_icebreaker_text():
+    gen = _make_generator()
+    prompt = gen._build_layer1_user_prompt(
+        {"first_name": "A", "last_name": "B", "persona": "hiring_manager"},
+        {"role_title": "Solutions Engineer", "core_skills": [], "domain_keywords": []},
+        {},
+    )
+    assert "icebreaker_text" in prompt
 
 
 def test_summarize_recipient_fallback_on_double_parse_failure():
