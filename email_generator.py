@@ -585,7 +585,10 @@ class EmailGenerator:
 
         for attempt in (1, 2):
             try:
-                return _call_layer1_llm(_LAYER1_SYSTEM_PROMPT, user_prompt)
+                bundle = _call_layer1_llm(_LAYER1_SYSTEM_PROMPT, user_prompt)
+                if not (bundle.icebreaker_text or "").strip():
+                    bundle.icebreaker_text = self._fallback_icebreaker_text(bundle)
+                return bundle
             except Exception as e:
                 if attempt == 2:
                     print(f"   [Layer1] giving up after retry: {e}")
@@ -634,6 +637,15 @@ class EmailGenerator:
             "Return `icebreaker_text` as finished opener prose, not notes.",
         ]
         return "\n".join(lines)
+
+    def _fallback_icebreaker_text(self, bundle: RecipientInsightBundle) -> str:
+        quote = " ".join((bundle.best_signal_quote or "").split())
+        focus = " ".join((bundle.current_focus or "").split())
+        if quote:
+            return f"Saw your point on {quote}. That maps to the role."
+        if focus:
+            return f"I noticed your focus on {focus}. That maps to the role."
+        return "I saw your work and thought it maps to the role."
 
     def _fallback_bundle(self, contact: dict) -> RecipientInsightBundle:
         title = contact.get("enriched_title") or contact.get("current_title") or "a role"

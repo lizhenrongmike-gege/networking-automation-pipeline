@@ -163,6 +163,37 @@ def test_summarize_recipient_fallback_on_double_parse_failure():
     assert bundle.hiring_signal is None
 
 
+def test_summarize_recipient_fills_empty_icebreaker_text():
+    gen = _make_generator()
+    contact = {
+        "headline": "CEO at Klarity",
+        "current_title": "CEO",
+        "enriched_company": "Klarity",
+        "about": "",
+        "post_items": [],
+        "experience": [],
+        "active_hiring_signal": False,
+        "hiring_signal_post": {},
+    }
+    jd_data = {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": []}
+    llm_bundle = RecipientInsightBundle.model_validate({
+        "best_signal": "post_insight",
+        "best_signal_quote": "agent-per-workflow",
+        "best_signal_source": "post:1",
+        "current_focus": "agent workflows",
+        "inferred_challenge": "",
+        "topical_overlap_keywords": ["agent"],
+        "relevant_experience": [],
+        "hiring_signal": None,
+    })
+
+    with patch("email_generator._call_layer1_llm", return_value=llm_bundle):
+        bundle = gen.summarize_recipient(contact, jd_data, research_brief={})
+
+    assert bundle.icebreaker_text.strip()
+    assert "agent-per-workflow" in bundle.icebreaker_text or "agent workflows" in bundle.icebreaker_text
+
+
 def test_summarize_recipient_fallback_preserves_hiring_signal():
     gen = _make_generator()
     contact = {
