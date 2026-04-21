@@ -704,7 +704,7 @@ def test_two_layer_llm_proof_line_survives_post_processing(monkeypatch):
     assert proof_line in out["body"]
 
 
-def test_two_layer_llm_proof_line_replaces_paraphrase_before_post_processing(monkeypatch):
+def test_two_layer_llm_proof_line_replaces_quoted_prefix_before_post_processing(monkeypatch):
     gen = _make_generator()
     fake_bundle = RecipientInsightBundle(
         best_signal="post_insight",
@@ -721,11 +721,11 @@ def test_two_layer_llm_proof_line_replaces_paraphrase_before_post_processing(mon
         "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days "
         "while keeping every escalation path auditable for the finance team."
     )
-    paraphrase = "I built a workflow that reduced handoff time from 21 days to 6 days and kept the process auditable."
+    prefixed_line = f'Drawing on "{selected_line}", I built a workflow that kept the process auditable.'
     fake_draft = EmailDraft(
         subject="narrow agents",
         icebreaker=" ".join(["icebreaker"] * 120),
-        proof_line=paraphrase,
+        proof_line=prefixed_line,
         ask="Would 15 minutes on eval design be useful?",
     )
 
@@ -741,8 +741,8 @@ def test_two_layer_llm_proof_line_replaces_paraphrase_before_post_processing(mon
         research_brief={},
     )
 
-    assert selected_line in out["body"]
-    assert paraphrase not in out["body"]
+    assert f"\n\n{selected_line}\n\n" in out["body"]
+    assert "Drawing on" not in out["body"]
 
 
 # ─── Task 1: Module constants and _LedgerIndex dataclass ─────────────────────
@@ -1047,7 +1047,7 @@ def test_semantic_selector_blend_weights_applied(monkeypatch):
 
 # ─── Task 10: two-layer path invokes semantic selector ───────────────────────
 
-def test_two_layer_path_uses_semantic_selector():
+def test_two_layer_path_uses_semantic_selector(monkeypatch):
     gen = _make_generator()
 
     fake_bundle = RecipientInsightBundle(
@@ -1080,6 +1080,7 @@ def test_two_layer_path_uses_semantic_selector():
         kw_calls.append((jd_data, extra_keywords))
         return "SHOULD-NOT-BE-USED"
 
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "false")
     with patch.object(EmailGenerator, "_select_proof_point_semantic", _fake_semantic), \
          patch.object(EmailGenerator, "_select_proof_point", _fake_keyword), \
          patch("email_generator._call_layer1_llm", return_value=fake_bundle), \

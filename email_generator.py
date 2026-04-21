@@ -1104,7 +1104,7 @@ PERSONA: {persona}
             proof_source=proof_source,
         )
         preserve_proof_line = proof_source == "llm"
-        if preserve_proof_line and achievement and achievement not in (draft.proof_line or ""):
+        if preserve_proof_line and achievement:
             draft = draft.model_copy(update={"proof_line": achievement})
         draft = self._enforce_slot_lengths(draft, preserve_proof_line=preserve_proof_line)
         draft = self._scan_banned_phrases(draft, preserve_proof_line=preserve_proof_line)
