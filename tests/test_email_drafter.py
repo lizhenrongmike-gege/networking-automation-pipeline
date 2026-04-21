@@ -586,6 +586,124 @@ def test_generate_email_non_hm_persona_stays_on_single_layer(monkeypatch):
     assert "subject" in out and "body" in out
 
 
+def test_two_layer_path_uses_llm_experience_selector(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker="Saw your point on narrow agents.",
+        proof_line="I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    calls = []
+
+    def fake_select(**kwargs):
+        calls.append(kwargs)
+        return {
+            "proof_line": "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+            "source": "llm",
+            "experience_id": "bullet_agent",
+        }
+
+    captured = {}
+
+    def fake_compose(self, **kwargs):
+        captured.update(kwargs)
+        return fake_draft
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", fake_select)
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", fake_compose)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["icebreaker_text"] == fake_bundle.icebreaker_text
+    assert captured["achievement_text"].startswith("I shipped a LangGraph")
+    assert captured["proof_source"] == "llm"
+    assert "I shipped a LangGraph workflow" in out["body"]
+
+
+def test_two_layer_selector_flag_false_uses_semantic(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    fake_bundle = fake_bundle.model_copy(update={"icebreaker_text": "agent opener"})
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "false")
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr("email_generator.select_experience", lambda *a, **k: (_ for _ in ()).throw(AssertionError("selector should not run")))
+    monkeypatch.setattr(EmailGenerator, "_select_proof_point_semantic", lambda self, jd, bundle: "At LegacyCo, I shipped semantic proof")
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: EmailDraft(
+        subject="s", icebreaker="ice.", proof_line=kwargs["achievement_text"], ask="ask?"
+    ))
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert "At LegacyCo, I shipped semantic proof" in out["body"]
+
+
+def test_two_layer_llm_proof_line_survives_post_processing(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    proof_line = (
+        "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days "
+        "while keeping every escalation path auditable for the finance team."
+    )
+    long_icebreaker = " ".join(["icebreaker"] * 120)
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: {"proof_line": proof_line, "source": "llm", "experience_id": "bullet_agent"})
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: fake_draft)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert proof_line in out["body"]
+
+
 # ─── Task 1: Module constants and _LedgerIndex dataclass ─────────────────────
 
 

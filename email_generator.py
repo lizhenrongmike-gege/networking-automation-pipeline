@@ -7,6 +7,7 @@ from typing import List, Literal, Optional
 from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
+from experience_selector import select_experience
 
 load_dotenv()
 
@@ -240,6 +241,10 @@ def _supports_temperature(model: str) -> bool:
     # GPT-5 and o-series reasoning models reject non-default temperature.
     m = model.lower()
     return not (m.startswith("gpt-5") or m.startswith("o1") or m.startswith("o3"))
+
+
+def _use_llm_experience_selector() -> bool:
+    return os.getenv("USE_LLM_EXPERIENCE_SELECTOR", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _call_layer1_llm(system_prompt: str, user_prompt: str) -> RecipientInsightBundle:
@@ -1075,7 +1080,20 @@ PERSONA: {persona}
                                   research_brief: dict = None) -> dict:
         bundle = self.summarize_recipient(recipient, jd_data, research_brief or {})
         flavor = _pick_flavor(recipient)
-        achievement = self._select_proof_point_semantic(jd_data, bundle)
+        if _use_llm_experience_selector():
+            selection = select_experience(
+                icebreaker_text=bundle.icebreaker_text,
+                recipient_ctx={
+                    "recipient_role": recipient.get("enriched_title") or recipient.get("current_title", ""),
+                    "jd_title": jd_data.get("role_title", ""),
+                },
+                fallback_fn=lambda: self._select_proof_point_semantic(jd_data, bundle),
+            )
+            achievement = selection["proof_line"]
+            proof_source = selection["source"]
+        else:
+            achievement = self._select_proof_point_semantic(jd_data, bundle)
+            proof_source = "fallback"
         draft = self.compose_email(
             bundle=bundle,
             persona=persona,
@@ -1083,9 +1101,11 @@ PERSONA: {persona}
             jd_data=jd_data,
             achievement_text=achievement or "",
             recipient=recipient,
+            proof_source=proof_source,
         )
-        draft = self._enforce_slot_lengths(draft)
-        draft = self._scan_banned_phrases(draft)
+        preserve_proof_line = proof_source == "llm"
+        draft = self._enforce_slot_lengths(draft, preserve_proof_line=preserve_proof_line)
+        draft = self._scan_banned_phrases(draft, preserve_proof_line=preserve_proof_line)
         return self._render_email_from_slots(draft, recipient)
 
     def generate_email(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> dict:
