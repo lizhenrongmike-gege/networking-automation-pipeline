@@ -177,7 +177,7 @@ Re-run the 9 existing two-layer drafts through the new pipeline. Eyeball:
 - Does Layer-2 drop the proof_line verbatim (no `Drawing on "..."`, no quote wrapping)?
 - Does the Voice directive reduce AI-tell phrasing in the surrounding body?
 
-Replay results go into a short note at `docs/cold_email_video_analysis.md` (appended, not overwriting).
+Replay results go into a short note at `docs/COLD_EMAIL_VIDEO_ANALYSIS.md` (appended, not overwriting).
 
 ## Cost
 
