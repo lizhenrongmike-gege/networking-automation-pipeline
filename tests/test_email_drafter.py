@@ -467,6 +467,58 @@ def test_scan_banned_phrases_empty_slot_gets_fallback():
     assert len(out.icebreaker.strip()) > 0
 
 
+def test_enforce_slot_lengths_preserves_proof_line_when_requested():
+    gen = _make_generator()
+    proof_line = " ".join(["proof"] * 25)
+    long_icebreaker = " ".join(["ice"] * 200)
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on this be useful?",
+    )
+
+    out = gen._enforce_slot_lengths(draft, preserve_proof_line=True)
+
+    assert out.proof_line == proof_line
+    assert len(out.icebreaker.split()) <= 20
+
+
+def test_enforce_slot_lengths_default_still_trims_proof_first():
+    gen = _make_generator()
+    proof_line = " ".join(["proof"] * 40)
+    long_icebreaker = " ".join(["ice"] * 200)
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on this be useful?",
+    )
+
+    out = gen._enforce_slot_lengths(draft)
+
+    assert out.proof_line != proof_line
+    assert len(out.proof_line.split()) <= 25
+
+
+def test_scan_banned_phrases_can_preserve_proof_line_verbatim():
+    gen = _make_generator()
+    proof_line = "Hope this email finds you well. I shipped work."
+    draft = EmailDraft(
+        subject="Hope this email finds you well. quick note.",
+        icebreaker="Hope this email finds you well. Saw your post.",
+        proof_line=proof_line,
+        ask="Hope this email finds you well. Would 15 minutes be useful?",
+    )
+
+    out = gen._scan_banned_phrases(draft, preserve_proof_line=True)
+
+    assert out.proof_line == proof_line
+    assert "hope this email finds you well" not in out.subject.lower()
+    assert "hope this email finds you well" not in out.icebreaker.lower()
+    assert "hope this email finds you well" not in out.ask.lower()
+
+
 # ─── Task 11: _generate_email_two_layer orchestrator + generate_email dispatcher ─
 
 def test_generate_email_two_layer_routes_hm_through_new_path():

@@ -810,7 +810,7 @@ class EmailGenerator:
         )
         return {"subject": draft.subject, "body": body}
 
-    def _enforce_slot_lengths(self, draft: EmailDraft) -> EmailDraft:
+    def _enforce_slot_lengths(self, draft: EmailDraft, preserve_proof_line: bool = False) -> EmailDraft:
         """Target 75-150 words for ice + proof + ask. Trim proof_line to 25
         words first; if still over, trim icebreaker to 20. Never trim ask."""
         total = lambda d: len(d.icebreaker.split()) + len(d.proof_line.split()) + len(d.ask.split())
@@ -830,6 +830,10 @@ class EmailGenerator:
                 cut += "."
             return cut
 
+        if preserve_proof_line:
+            draft = draft.model_copy(update={"icebreaker": _trim_words(draft.icebreaker, 20)})
+            return draft
+
         draft = draft.model_copy(update={"proof_line": _trim_words(draft.proof_line, 25)})
         if total(draft) <= ceiling:
             return draft
@@ -839,7 +843,7 @@ class EmailGenerator:
 
     _ALL_BANNED_PHRASES = [p.lower() for p in BANNED_PHRASES] + [p.lower() for p in _TWO_LAYER_BANNED_PHRASES]
 
-    def _scan_banned_phrases(self, draft: EmailDraft) -> EmailDraft:
+    def _scan_banned_phrases(self, draft: EmailDraft, preserve_proof_line: bool = False) -> EmailDraft:
         """Split each slot into sentences; drop any sentence containing a
         banned phrase. If a slot ends up empty, substitute a minimal fallback."""
         def _clean_slot(text: str, fallback: str) -> str:
@@ -853,12 +857,16 @@ class EmailGenerator:
             out = " ".join(kept).strip()
             return out if out else fallback
 
-        return draft.model_copy(update={
-            "subject":    _clean_slot(draft.subject,    draft.subject or "quick note"),
+        update = {
+            "subject": _clean_slot(draft.subject, draft.subject or "quick note"),
             "icebreaker": _clean_slot(draft.icebreaker, "I caught something in your recent activity — resonated."),
-            "proof_line": _clean_slot(draft.proof_line, draft.proof_line or "I've shipped directly relevant work recently."),
-            "ask":        _clean_slot(draft.ask,        "Would 15 minutes on this be useful?"),
-        })
+            "ask": _clean_slot(draft.ask, "Would 15 minutes on this be useful?"),
+        }
+        if preserve_proof_line:
+            update["proof_line"] = draft.proof_line
+        else:
+            update["proof_line"] = _clean_slot(draft.proof_line, draft.proof_line or "I've shipped directly relevant work recently.")
+        return draft.model_copy(update=update)
 
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
