@@ -3,6 +3,13 @@ import json
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_selector_log_path(tmp_path, monkeypatch):
+    import experience_selector as selector
+
+    monkeypatch.setattr(selector, "ENRICHMENT_FILL_LOG_PATH", str(tmp_path / "selector.jsonl"))
+
+
 def test_load_experience_pool_reads_fixture():
     import experience_selector as selector
 
@@ -316,3 +323,23 @@ def test_select_experience_empty_pool_falls_back(tmp_path, monkeypatch):
     )
 
     assert out == {"proof_line": "semantic fallback", "source": "fallback", "experience_id": None}
+
+
+def test_select_experience_logs_plain_filename(tmp_path, monkeypatch):
+    import experience_selector as selector
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(selector, "ENRICHMENT_FILL_LOG_PATH", "selector.jsonl")
+    monkeypatch.setattr(selector, "_call_selector_llm", lambda **kwargs: "missing")
+
+    selector.select_experience(
+        icebreaker_text="agent workflow post",
+        recipient_ctx={"recipient_role": "Director"},
+        fallback_fn=lambda: "semantic fallback",
+    )
+
+    log_path = tmp_path / "selector.jsonl"
+    rows = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert rows[-1]["event"] == "experience_selector"
+    assert rows[-1]["timestamp"]
+    assert rows[-1]["source"] == "fallback"

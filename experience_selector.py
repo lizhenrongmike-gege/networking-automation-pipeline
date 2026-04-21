@@ -121,7 +121,9 @@ def _log_selection(*, source: str, experience_id: str | None, reason: str, recip
         "jd_title": (recipient_ctx or {}).get("jd_title", ""),
     }
     try:
-        os.makedirs(os.path.dirname(ENRICHMENT_FILL_LOG_PATH), exist_ok=True)
+        log_dir = os.path.dirname(ENRICHMENT_FILL_LOG_PATH)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
         with open(ENRICHMENT_FILL_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError:
