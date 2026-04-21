@@ -294,6 +294,7 @@ def test_select_experience_logs_fallback(tmp_path, monkeypatch):
 
     rows = [json.loads(line) for line in log_path.read_text().splitlines()]
     assert rows[-1]["event"] == "experience_selector"
+    assert rows[-1]["timestamp"]
     assert rows[-1]["source"] == "fallback"
     assert rows[-1]["reason"] == "unknown_id"
 

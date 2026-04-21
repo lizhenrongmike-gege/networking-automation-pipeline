@@ -113,7 +113,7 @@ def load_experience_pool() -> list[dict]:
 def _log_selection(*, source: str, experience_id: str | None, reason: str, recipient_ctx: dict | None) -> None:
     row = {
         "event": "experience_selector",
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "source": source,
         "experience_id": experience_id,
         "reason": reason,
