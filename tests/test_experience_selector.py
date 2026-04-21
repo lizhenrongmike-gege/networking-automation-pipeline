@@ -207,3 +207,111 @@ def test_selector_module_import_is_lazy_for_openai_client(monkeypatch):
             experiences=pool,
             recipient_ctx={"recipient_role": "Head of Solutions", "jd_title": "Solutions Engineer"},
         )
+
+
+def test_select_experience_happy_path(monkeypatch):
+    import experience_selector as selector
+
+    monkeypatch.setattr(selector, "_call_selector_llm", lambda **kwargs: "bullet_agent")
+
+    out = selector.select_experience(
+        icebreaker_text="Their post was about agent workflow boundaries.",
+        recipient_ctx={"recipient_role": "Head of Solutions", "jd_title": "Solutions Engineer"},
+        fallback_fn=lambda: "fallback should not run",
+    )
+
+    assert out == {
+        "proof_line": "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+        "source": "llm",
+        "experience_id": "bullet_agent",
+    }
+
+
+def test_select_experience_unknown_id_falls_back(monkeypatch):
+    import experience_selector as selector
+
+    monkeypatch.setattr(selector, "_call_selector_llm", lambda **kwargs: "missing")
+
+    out = selector.select_experience(
+        icebreaker_text="Their post was about agent workflow boundaries.",
+        recipient_ctx={},
+        fallback_fn=lambda: "At LegacyCo, I shipped a fallback proof line",
+    )
+
+    assert out["source"] == "fallback"
+    assert out["experience_id"] is None
+    assert out["proof_line"] == "At LegacyCo, I shipped a fallback proof line"
+
+
+def test_select_experience_empty_icebreaker_falls_back_without_llm(monkeypatch):
+    import experience_selector as selector
+
+    def fail(**kwargs):
+        raise AssertionError("LLM should not be called")
+
+    monkeypatch.setattr(selector, "_call_selector_llm", fail)
+
+    out = selector.select_experience(
+        icebreaker_text="",
+        recipient_ctx={},
+        fallback_fn=lambda: "semantic fallback",
+    )
+
+    assert out == {"proof_line": "semantic fallback", "source": "fallback", "experience_id": None}
+
+
+def test_select_experience_api_error_falls_back(monkeypatch):
+    import experience_selector as selector
+
+    def boom(**kwargs):
+        raise TimeoutError("slow")
+
+    monkeypatch.setattr(selector, "_call_selector_llm", boom)
+
+    out = selector.select_experience(
+        icebreaker_text="agent workflow post",
+        recipient_ctx={},
+        fallback_fn=lambda: "semantic fallback",
+    )
+
+    assert out["source"] == "fallback"
+    assert out["proof_line"] == "semantic fallback"
+
+
+def test_select_experience_logs_fallback(tmp_path, monkeypatch):
+    import json
+    import experience_selector as selector
+
+    log_path = tmp_path / "selector.jsonl"
+    monkeypatch.setattr(selector, "ENRICHMENT_FILL_LOG_PATH", str(log_path))
+    monkeypatch.setattr(selector, "_call_selector_llm", lambda **kwargs: "missing")
+
+    selector.select_experience(
+        icebreaker_text="agent workflow post",
+        recipient_ctx={"recipient_role": "Director"},
+        fallback_fn=lambda: "semantic fallback",
+    )
+
+    rows = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert rows[-1]["event"] == "experience_selector"
+    assert rows[-1]["source"] == "fallback"
+    assert rows[-1]["reason"] == "unknown_id"
+
+
+def test_select_experience_empty_pool_falls_back(tmp_path, monkeypatch):
+    import json
+    import experience_selector as selector
+
+    path = tmp_path / "empty_pool.json"
+    path.write_text(json.dumps({"experiences": []}))
+    monkeypatch.setattr(selector, "EXPERIENCE_BULLETS_PATH", str(path))
+    monkeypatch.setattr(selector, "_call_selector_llm", lambda **kwargs: "missing")
+    selector._POOL_CACHE.clear()
+
+    out = selector.select_experience(
+        icebreaker_text="agent workflow post",
+        recipient_ctx={},
+        fallback_fn=lambda: "semantic fallback",
+    )
+
+    assert out == {"proof_line": "semantic fallback", "source": "fallback", "experience_id": None}
