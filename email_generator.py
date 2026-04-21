@@ -3,7 +3,7 @@ import json
 import yaml
 import math
 from dataclasses import dataclass
-from typing import List, Literal, Optional
+from typing import Callable, List, Literal, Optional
 from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -133,6 +133,7 @@ class RecipientInsightBundle(BaseModel):
     best_signal_quote: str = Field(description="Verbatim quote from the source, max 200 chars.", max_length=200)
     best_signal_source: str = Field(description='Provenance: "post:<id>" | "about" | "headline" | "web:recipient_detail" | "web:company_news" | "experience:<idx>" | "fallback".')
     current_focus: str = Field(description="What they care about now, max 25 words.")
+    icebreaker_text: str = Field(default="", description="Short Layer-1-generated icebreaker text for the two-layer path.")
     inferred_challenge: str = Field(default="", description='Specific problem they likely face, max 20 words. "" if nothing clear.')
     topical_overlap_keywords: List[str] = Field(default_factory=list, description="1-3 terms in both recipient content and JD. Lowercase.")
     relevant_experience: List[RelevantExperience] = Field(default_factory=list, description="0-2 entries from recipient.experience ranked by JD overlap.")
@@ -309,6 +310,38 @@ def _call_layer2_llm(system_prompt: str, user_prompt: str) -> EmailDraft:
         kwargs["temperature"] = 0.6
     response = client.beta.chat.completions.parse(**kwargs)
     return response.choices[0].message.parsed
+
+
+def _use_llm_experience_selector() -> bool:
+    return os.getenv("USE_LLM_EXPERIENCE_SELECTOR", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def select_experience(
+    *,
+    icebreaker_text: str,
+    recipient_ctx: dict | None,
+    fallback_fn: Callable[[], str],
+) -> dict:
+    """Selector shim used by the two-layer orchestrator.
+
+    The real LLM-backed selector may live in a separate module in other
+    worktrees. When it is unavailable here, we preserve the legacy semantic
+    fallback so the pipeline still produces a proof line.
+    """
+    try:
+        from experience_selector import select_experience as external_select_experience
+    except Exception:
+        external_select_experience = None
+
+    if external_select_experience is not None:
+        return external_select_experience(
+            icebreaker_text=icebreaker_text,
+            recipient_ctx=recipient_ctx,
+            fallback_fn=fallback_fn,
+        )
+
+    proof_line = fallback_fn()
+    return {"proof_line": proof_line, "source": "fallback", "experience_id": None}
 
 
 def _university_short(university: str) -> str:
@@ -1005,7 +1038,25 @@ PERSONA: {persona}
                                   research_brief: dict = None) -> dict:
         bundle = self.summarize_recipient(recipient, jd_data, research_brief or {})
         flavor = _pick_flavor(recipient)
-        achievement = self._select_proof_point_semantic(jd_data, bundle)
+        if _use_llm_experience_selector():
+            try:
+                selection = select_experience(
+                    icebreaker_text=bundle.icebreaker_text,
+                    recipient_ctx={
+                        "recipient_role": recipient.get("enriched_title") or recipient.get("current_title", ""),
+                        "jd_title": jd_data.get("role_title", ""),
+                    },
+                    fallback_fn=lambda: self._select_proof_point_semantic(jd_data, bundle),
+                )
+                achievement = selection["proof_line"]
+                proof_source = selection["source"]
+            except Exception as e:
+                print(f"   [ExperienceSelector] unexpected failure, semantic fallback: {e}")
+                achievement = self._select_proof_point_semantic(jd_data, bundle)
+                proof_source = "fallback"
+        else:
+            achievement = self._select_proof_point_semantic(jd_data, bundle)
+            proof_source = "fallback"
         draft = self.compose_email(
             bundle=bundle,
             persona=persona,

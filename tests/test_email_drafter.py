@@ -768,3 +768,26 @@ def test_two_layer_path_uses_semantic_selector():
     assert len(sem_calls) == 1, "semantic selector must be called exactly once on two-layer path"
     assert sem_calls[0][1] is fake_bundle
     assert kw_calls == [], "keyword selector must not be called on two-layer path"
+
+
+def test_two_layer_path_falls_back_if_selector_raises(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    fake_bundle = fake_bundle.model_copy(update={"icebreaker_text": "agent opener"})
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("bad selector")))
+    monkeypatch.setattr(EmailGenerator, "_select_proof_point_semantic", lambda self, jd, bundle: "At LegacyCo, I shipped semantic proof")
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: EmailDraft(
+        subject="s", icebreaker="ice.", proof_line=kwargs["achievement_text"], ask="ask?"
+    ))
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert "At LegacyCo, I shipped semantic proof" in out["body"]
