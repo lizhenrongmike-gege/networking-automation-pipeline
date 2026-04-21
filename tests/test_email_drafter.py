@@ -288,6 +288,58 @@ def test_compose_email_fallback_active_hiring():
     assert "before i apply" in draft.ask.lower()
 
 
+def test_compose_email_llm_source_uses_verbatim_prompt(monkeypatch):
+    gen = _make_generator()
+    bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    captured = {}
+
+    def fake_layer2(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        captured["user"] = user_prompt
+        return EmailDraft(subject="s", icebreaker="ice.", proof_line="proof.", ask="ask?")
+
+    monkeypatch.setattr("email_generator._call_layer2_llm", fake_layer2)
+    gen.compose_email(
+        bundle=bundle,
+        persona="hiring_manager",
+        flavor="standard",
+        jd_data={"role_title": "SE", "strategic_goal": ""},
+        achievement_text="I shipped a LangGraph workflow.",
+        recipient={"first_name": "A", "enriched_company": "Klarity"},
+        proof_source="llm",
+    )
+
+    assert "Place it in the body verbatim" in captured["system"]
+    assert "Never paraphrase" in captured["system"]
+    assert "Drawing on X" in captured["system"]
+    assert "leveraging" in captured["system"]
+
+
+def test_compose_email_fallback_source_keeps_legacy_paraphrase_prompt(monkeypatch):
+    gen = _make_generator()
+    bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    captured = {}
+
+    def fake_layer2(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        return EmailDraft(subject="s", icebreaker="ice.", proof_line="proof.", ask="ask?")
+
+    monkeypatch.setattr("email_generator._call_layer2_llm", fake_layer2)
+    gen.compose_email(
+        bundle=bundle,
+        persona="hiring_manager",
+        flavor="standard",
+        jd_data={"role_title": "SE", "strategic_goal": ""},
+        achievement_text="At LegacyCo, I shipped X.",
+        recipient={"first_name": "A", "enriched_company": "Klarity"},
+        proof_source="fallback",
+    )
+
+    assert "Paraphrase achievement_text" in captured["system"]
+    assert "Place it in the body verbatim" not in captured["system"]
+    assert "leveraging" in captured["system"]
+
+
 def test_select_proof_point_uses_bundle_keywords(monkeypatch):
     gen = _make_generator()
     # Stub career ledger so the assertion is deterministic.

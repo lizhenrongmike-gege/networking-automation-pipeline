@@ -169,17 +169,26 @@ _TWO_LAYER_BANNED_PHRASES = [
 ]
 
 # Shared voice/style rules appended to every Layer 2 system prompt.
+_PROOF_LINE_VERBATIM_CONTRACT = """
+The `proof_line` below is a pre-written sentence about your experience.
+Place it in the body verbatim. You may adjust only tense or a pronoun.
+Never paraphrase, rewrite, summarize, or wrap it in quotation marks.
+Introduce it plainly - do not open with "Drawing on X", "That's why X",
+"With that in mind X", or "Building on X". Let the sentence before it
+set context, then drop the proof_line on its own line or its own sentence.
+""".strip()
+
 _VOICE_RULES = """
 Voice:
-- Spartan and laconic. Short sentences. Cut adverbs. No padding clauses.
-- Use company short-forms: "Klarity" not "Klarity AI Inc"; "Stripe" not "Stripe Inc".
-- Use location short-forms: "San Fran" not "San Francisco Bay Area"; "NYC" not "New York, NY".
-- Reference small, non-obvious specifics from their post/about — a particular
-  phrase, framing, or decision they made. Never "love what you're building"
-  or "love your take on X".
-- Hedging is fine: "or at least I'm guessing that's why..." beats false certainty.
-- Do not use any of these openers: "I came across your profile",
-  "Hope this email finds you well", "I'd love to be considered for any roles".
+- Spartan and laconic. Short sentences. Concrete verbs.
+- No "leveraging", "unifying", "empowering", "synergistic", "holistic".
+- Break thoughts into sentences instead of stacked em-dash clauses.
+- No cookie-cutter praise. No "Love your website", "Impressive work",
+  "Amazing portfolio". If you compliment, it must be one specific
+  non-obvious detail that proves you actually read the source.
+- Close with a concrete ask. Not "I'd love to connect" or
+  "Open to chatting?" - name what you want (15 minutes, a pointer to
+  the right person, a quick opinion on X).
 """.strip()
 
 
@@ -314,6 +323,16 @@ def _call_layer2_llm(system_prompt: str, user_prompt: str) -> EmailDraft:
         kwargs["temperature"] = 0.6
     response = client.beta.chat.completions.parse(**kwargs)
     return response.choices[0].message.parsed
+
+
+def _rewrite_layer2_proof_line_instruction(system_prompt: str) -> str:
+    lines = []
+    for line in system_prompt.splitlines():
+        if "proof_line:" in line and "Paraphrase achievement_text" in line:
+            lines.append("- proof_line: use the provided proof_line according to the verbatim contract below.")
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def _university_short(university: str) -> str:
@@ -684,16 +703,21 @@ class EmailGenerator:
         jd_data: dict,
         achievement_text: str,
         recipient: dict,
+        proof_source: str = "fallback",
     ) -> EmailDraft:
         """Produce a 4-slot EmailDraft. Retries once on LLM failure, then
         falls back to a deterministic slot set so the pipeline never drops
         the contact."""
-        system_prompt = (
-            _LAYER2_SYSTEM_PROMPTS[persona][flavor].strip()
-            + "\n\n"
-            + _VOICE_RULES
+        system_prompt = self._build_layer2_system_prompt(persona, flavor, proof_source)
+        user_prompt = self._build_layer2_user_prompt(
+            bundle,
+            persona,
+            flavor,
+            jd_data,
+            achievement_text,
+            recipient,
+            proof_source=proof_source,
         )
-        user_prompt = self._build_layer2_user_prompt(bundle, persona, flavor, jd_data, achievement_text, recipient)
 
         for attempt in (1, 2):
             try:
@@ -706,6 +730,19 @@ class EmailGenerator:
 
         return self._fallback_draft(bundle, flavor, achievement_text)
 
+    def _build_layer2_system_prompt(self, persona: str, flavor: str, proof_source: str) -> str:
+        base_prompt = _LAYER2_SYSTEM_PROMPTS[persona][flavor].strip()
+        if proof_source == "llm":
+            base_prompt = _rewrite_layer2_proof_line_instruction(base_prompt)
+            return (
+                base_prompt
+                + "\n\n"
+                + _PROOF_LINE_VERBATIM_CONTRACT
+                + "\n\n"
+                + _VOICE_RULES
+            )
+        return base_prompt + "\n\n" + _VOICE_RULES
+
     def _build_layer2_user_prompt(
         self,
         bundle: RecipientInsightBundle,
@@ -714,7 +751,13 @@ class EmailGenerator:
         jd_data: dict,
         achievement_text: str,
         recipient: dict,
+        proof_source: str = "fallback",
     ) -> str:
+        label = (
+            "Curated proof_line to place verbatim:"
+            if proof_source == "llm"
+            else "Achievement to reference verbatim in proof_line:"
+        )
         return "\n".join([
             f"Persona: {persona}",
             f"Flavor: {flavor}",
@@ -727,7 +770,7 @@ class EmailGenerator:
             f"JD role title: {jd_data.get('role_title','')}",
             f"JD strategic goal: {jd_data.get('strategic_goal','')}",
             "",
-            "Achievement to reference verbatim in proof_line:",
+            label,
             achievement_text,
         ])
 
