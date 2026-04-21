@@ -172,3 +172,38 @@ def test_call_selector_llm_returns_parsed_id(monkeypatch):
     assert captured["temperature"] == 0.2
     assert "Return only the id" in captured["messages"][0]["content"]
     assert "bullet_agent" in captured["messages"][1]["content"]
+
+
+def test_selector_module_import_is_lazy_for_openai_client(monkeypatch):
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+
+    import experience_selector as selector
+
+    class _RaisingOpenAI:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("OpenAI should not be constructed during import")
+
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = _RaisingOpenAI
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    module_name = "experience_selector_lazy_import_check"
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
+    spec = importlib.util.spec_from_file_location(module_name, Path(selector.__file__))
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+
+    pool = module.load_experience_pool()
+    assert pool
+    assert all("id" in item for item in pool)
+
+    with pytest.raises(AssertionError, match="OpenAI should not be constructed during import"):
+        module._call_selector_llm(
+            icebreaker_text="Saw your post on agent-per-workflow systems.",
+            experiences=pool,
+            recipient_ctx={"recipient_role": "Head of Solutions", "jd_title": "Solutions Engineer"},
+        )

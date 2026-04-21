@@ -12,7 +12,7 @@ EXPERIENCE_BULLETS_PATH = os.getenv(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "experience_bullets.json"),
 )
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client: OpenAI | None = None
 _SELECTOR_MODEL = os.getenv("EXPERIENCE_SELECTOR_MODEL", "gpt-4o-mini")
 
 _POOL_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -30,6 +30,13 @@ Rules:
 - If nothing matches closely, return the experience you'd least regret using - do not refuse.
 
 Output JSON schema: {"chosen_experience_id": "<id>"}"""
+
+
+def _get_selector_client() -> OpenAI:
+    global client
+    if client is None:
+        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    return client
 
 
 def load_experience_pool() -> list[dict]:
@@ -117,7 +124,7 @@ def _call_selector_llm(
         "jd_title": (recipient_ctx or {}).get("jd_title", ""),
         "experiences": compact_experiences,
     }
-    response = client.beta.chat.completions.parse(
+    response = _get_selector_client().beta.chat.completions.parse(
         model=_SELECTOR_MODEL,
         messages=[
             {"role": "system", "content": _SELECTOR_SYSTEM_PROMPT},
