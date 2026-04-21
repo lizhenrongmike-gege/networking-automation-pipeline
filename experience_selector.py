@@ -3,13 +3,33 @@ import os
 from copy import deepcopy
 from pathlib import Path
 
+from openai import OpenAI
+from pydantic import BaseModel, Field
+
 
 EXPERIENCE_BULLETS_PATH = os.getenv(
     "EXPERIENCE_BULLETS_PATH",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "experience_bullets.json"),
 )
 
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+_SELECTOR_MODEL = os.getenv("EXPERIENCE_SELECTOR_MODEL", "gpt-4o-mini")
+
 _POOL_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+class SelectorOutput(BaseModel):
+    chosen_experience_id: str = Field(description="The id of the selected curated experience.")
+
+
+_SELECTOR_SYSTEM_PROMPT = """You pair a cold-email icebreaker with one pre-written experience bullet.
+
+Rules:
+- Pick the experience whose topic best matches what the icebreaker is about.
+- Return only the id. No explanation.
+- If nothing matches closely, return the experience you'd least regret using - do not refuse.
+
+Output JSON schema: {"chosen_experience_id": "<id>"}"""
 
 
 def load_experience_pool() -> list[dict]:
@@ -75,6 +95,39 @@ def load_experience_pool() -> list[dict]:
 
     _POOL_CACHE[cache_key] = (stat.st_mtime, validated_experiences)
     return deepcopy(validated_experiences)
+
+
+def _call_selector_llm(
+    *,
+    icebreaker_text: str,
+    experiences: list[dict],
+    recipient_ctx: dict | None = None,
+) -> str:
+    compact_experiences = [
+        {
+            "id": item["id"],
+            "tags": item["tags"],
+            "proof_line": item["proof_line"],
+        }
+        for item in experiences
+    ]
+    user_payload = {
+        "icebreaker_text": icebreaker_text,
+        "recipient_role": (recipient_ctx or {}).get("recipient_role", ""),
+        "jd_title": (recipient_ctx or {}).get("jd_title", ""),
+        "experiences": compact_experiences,
+    }
+    response = client.beta.chat.completions.parse(
+        model=_SELECTOR_MODEL,
+        messages=[
+            {"role": "system", "content": _SELECTOR_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+        response_format=SelectorOutput,
+        temperature=0.2,
+        timeout=8,
+    )
+    return response.choices[0].message.parsed.chosen_experience_id
 
 
 def _require_non_empty_string(item: dict, key: str, error_message: str) -> str:

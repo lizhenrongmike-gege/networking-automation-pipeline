@@ -125,3 +125,50 @@ def test_load_experience_pool_returns_defensive_copy():
         "bullet_outbound",
     ]
     assert "mutated" not in second[0]["tags"]
+
+
+def test_call_selector_llm_returns_parsed_id(monkeypatch):
+    import experience_selector as selector
+
+    captured = {}
+
+    class _Parsed:
+        chosen_experience_id = "bullet_agent"
+
+    class _Message:
+        parsed = _Parsed()
+
+    class _Choice:
+        message = _Message()
+
+    class _Response:
+        choices = [_Choice()]
+
+    class _Completions:
+        def parse(self, **kwargs):
+            captured.update(kwargs)
+            return _Response()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Beta:
+        chat = _Chat()
+
+    class _Client:
+        beta = _Beta()
+
+    monkeypatch.setattr(selector, "client", _Client())
+    pool = selector.load_experience_pool()
+
+    chosen = selector._call_selector_llm(
+        icebreaker_text="Saw your post on agent-per-workflow systems.",
+        experiences=pool,
+        recipient_ctx={"recipient_role": "Head of Solutions", "jd_title": "Solutions Engineer"},
+    )
+
+    assert chosen == "bullet_agent"
+    assert captured["model"] == selector._SELECTOR_MODEL
+    assert captured["temperature"] == 0.2
+    assert "Return only the id" in captured["messages"][0]["content"]
+    assert "bullet_agent" in captured["messages"][1]["content"]
