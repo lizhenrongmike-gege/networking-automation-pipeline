@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -134,20 +135,22 @@ def test_load_experience_pool_returns_defensive_copy():
     assert "mutated" not in second[0]["tags"]
 
 
-def test_load_experience_pool_reads_production_pool_path(monkeypatch):
+def test_production_experience_pool_has_expected_shape(monkeypatch):
     import experience_selector as selector
-    from pathlib import Path
 
-    repo_root = Path(selector.__file__).resolve().parent
-    prod_path = repo_root / "data" / "experience_bullets.json"
-    monkeypatch.setattr(selector, "EXPERIENCE_BULLETS_PATH", str(prod_path))
+    prod_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data",
+        "experience_bullets.json",
+    )
+    monkeypatch.setattr(selector, "EXPERIENCE_BULLETS_PATH", prod_path)
     selector._POOL_CACHE.clear()
 
     pool = selector.load_experience_pool()
 
-    assert pool[0]["id"] == "bullet_conversion_lifecycle"
-    assert pool[1]["id"] == "bullet_analytics_instrumentation"
-    assert len(pool) >= 3
+    assert len(pool) == 15
+    assert len({item["id"] for item in pool}) == 15
+    assert all(item["proof_line"] for item in pool)
 
 
 def test_call_selector_llm_returns_parsed_id(monkeypatch):
