@@ -1081,16 +1081,21 @@ PERSONA: {persona}
         bundle = self.summarize_recipient(recipient, jd_data, research_brief or {})
         flavor = _pick_flavor(recipient)
         if _use_llm_experience_selector():
-            selection = select_experience(
-                icebreaker_text=bundle.icebreaker_text,
-                recipient_ctx={
-                    "recipient_role": recipient.get("enriched_title") or recipient.get("current_title", ""),
-                    "jd_title": jd_data.get("role_title", ""),
-                },
-                fallback_fn=lambda: self._select_proof_point_semantic(jd_data, bundle),
-            )
-            achievement = selection["proof_line"]
-            proof_source = selection["source"]
+            try:
+                selection = select_experience(
+                    icebreaker_text=bundle.icebreaker_text,
+                    recipient_ctx={
+                        "recipient_role": recipient.get("enriched_title") or recipient.get("current_title", ""),
+                        "jd_title": jd_data.get("role_title", ""),
+                    },
+                    fallback_fn=lambda: self._select_proof_point_semantic(jd_data, bundle),
+                )
+                achievement = selection["proof_line"]
+                proof_source = selection["source"]
+            except Exception as e:
+                print(f"   [ExperienceSelector] unexpected failure, semantic fallback: {e}")
+                achievement = self._select_proof_point_semantic(jd_data, bundle)
+                proof_source = "fallback"
         else:
             achievement = self._select_proof_point_semantic(jd_data, bundle)
             proof_source = "fallback"
