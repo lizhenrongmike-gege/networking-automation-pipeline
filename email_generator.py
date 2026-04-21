@@ -344,11 +344,8 @@ def _split_sentences(text: str) -> list:
 
 class EmailGenerator:
     def __init__(self, user_profile_path: str = "user_profile.json"):
-        try:
-            with open(user_profile_path, 'r') as f:
-                self.user_profile = json.load(f)
-        except FileNotFoundError:
-            self.user_profile = {}
+        with open(user_profile_path, 'r') as f:
+            self.user_profile = json.load(f)
 
         try:
             with open(CAREER_LEDGER_PATH, 'r', encoding='utf-8') as f:
@@ -451,15 +448,14 @@ class EmailGenerator:
             if kw:
                 jd_keywords.add(kw.lower().strip())
 
-        career_ledger = getattr(self, "career_ledger", {}) or {}
         scored = []
-        for role_entry in career_ledger.get('work_experience', []):
+        for role_entry in self.career_ledger.get('work_experience', []):
             for ach in role_entry.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
                 if score > 0:
                     scored.append((score, role_entry.get('role', ''), role_entry.get('company', ''), ach))
-        for proj in career_ledger.get('independent_projects', []):
+        for proj in self.career_ledger.get('independent_projects', []):
             for ach in proj.get('achievements', []):
                 keywords = [kw.lower() for kw in ach.get('keywords_natural', [])]
                 score = len(jd_keywords & set(keywords))
@@ -506,8 +502,7 @@ class EmailGenerator:
             _, _, company, ach = scored[0]
         else:
             # Fallback: first achievement in first role
-            career_ledger = getattr(self, "career_ledger", {}) or {}
-            work = career_ledger.get('work_experience', [])
+            work = self.career_ledger.get('work_experience', [])
             if not work or not work[0].get('achievements'):
                 return ""
             company = work[0].get('company', '')
@@ -569,12 +564,11 @@ class EmailGenerator:
         return self._format_proof_line(action, company)
 
     def _find_achievement_by_id(self, ach_id: str) -> tuple[str, dict] | None:
-        career_ledger = getattr(self, "career_ledger", {}) or {}
-        for role in career_ledger.get("work_experience", []):
+        for role in self.career_ledger.get("work_experience", []):
             for ach in role.get("achievements", []):
                 if ach.get("id") == ach_id:
                     return role.get("company", ""), ach
-        for proj in career_ledger.get("independent_projects", []):
+        for proj in self.career_ledger.get("independent_projects", []):
             for ach in proj.get("achievements", []):
                 if ach.get("id") == ach_id:
                     return proj.get("project_name", proj.get("name", proj.get("company", ""))), ach

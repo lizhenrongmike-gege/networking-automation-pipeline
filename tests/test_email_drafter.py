@@ -503,46 +503,45 @@ def _write_fake_sidecar(path, ledger_path, *, model="text-embedding-3-small",
 
 
 def test_get_ledger_index_raises_when_missing(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator
     import email_generator as eg
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(tmp_path / "nope.json"))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="build_ledger_index"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_raises_on_hash_mismatch(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, bogus_hash=True)
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="stale"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_raises_on_model_mismatch(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, model="text-embedding-3-large")
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="stale|model"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_loads_and_memoizes(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH)
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     idx1 = gen._get_ledger_index()
     idx2 = gen._get_ledger_index()
     assert idx1 is idx2
@@ -576,7 +575,7 @@ def test_format_proof_line_empty_action_returns_empty():
 # ─── Task 7: _jd_keyword_scores over loaded index ──────────────────────────
 
 def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
 
     sidecar = tmp_path / "idx.json"
@@ -598,7 +597,7 @@ def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
         ],
     }, open(sidecar, "w"))
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
 
     jd = {"core_skills": ["Python", "API"], "domain_keywords": [],
           "niche_tech_stack": [], "role_title": "Engineer"}
@@ -626,7 +625,6 @@ def test_cosine_sim_handles_zero_vector():
 
 
 def test_embed_text_calls_openai_with_expected_args(monkeypatch):
-    from email_generator import EmailGenerator
     import email_generator as eg
     captured = {}
 
@@ -644,7 +642,7 @@ def test_embed_text_calls_openai_with_expected_args(monkeypatch):
         embeddings = _FakeEmbeddings()
 
     monkeypatch.setattr(eg, "client", _FakeClient())
-    gen = EmailGenerator()
+    gen = _make_generator()
     vec = gen._embed_text("hello world")
     assert vec == [0.1] * 1536
     assert captured["model"] == "text-embedding-3-small"
