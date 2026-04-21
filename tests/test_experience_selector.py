@@ -134,6 +134,22 @@ def test_load_experience_pool_returns_defensive_copy():
     assert "mutated" not in second[0]["tags"]
 
 
+def test_load_experience_pool_reads_production_pool_path(monkeypatch):
+    import experience_selector as selector
+    from pathlib import Path
+
+    repo_root = Path(selector.__file__).resolve().parent
+    prod_path = repo_root / "data" / "experience_bullets.json"
+    monkeypatch.setattr(selector, "EXPERIENCE_BULLETS_PATH", str(prod_path))
+    selector._POOL_CACHE.clear()
+
+    pool = selector.load_experience_pool()
+
+    assert pool[0]["id"] == "bullet_conversion_lifecycle"
+    assert pool[1]["id"] == "bullet_analytics_instrumentation"
+    assert len(pool) >= 3
+
+
 def test_call_selector_llm_returns_parsed_id(monkeypatch):
     import experience_selector as selector
 

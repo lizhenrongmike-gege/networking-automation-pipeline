@@ -704,6 +704,47 @@ def test_two_layer_llm_proof_line_survives_post_processing(monkeypatch):
     assert proof_line in out["body"]
 
 
+def test_two_layer_llm_proof_line_replaces_paraphrase_before_post_processing(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    selected_line = (
+        "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days "
+        "while keeping every escalation path auditable for the finance team."
+    )
+    paraphrase = "I built a workflow that reduced handoff time from 21 days to 6 days and kept the process auditable."
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker=" ".join(["icebreaker"] * 120),
+        proof_line=paraphrase,
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: {"proof_line": selected_line, "source": "llm", "experience_id": "bullet_agent"})
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: fake_draft)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert selected_line in out["body"]
+    assert paraphrase not in out["body"]
+
+
 # ─── Task 1: Module constants and _LedgerIndex dataclass ─────────────────────
 
 

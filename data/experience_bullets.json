@@ -1,0 +1,94 @@
+{
+  "experiences": [
+    {
+      "id": "bullet_conversion_lifecycle",
+      "tags": ["conversion-lifecycle-optimization"],
+      "proof_line": "At an early-stage consumer-health startup I took paid-to-active conversion from 14% to 47%. Stripe webhooks triggered a founder onboarding call, and a five-email sequence keyed to in-product events carried people the rest of the way. Held across three cohorts.",
+      "source_ledger_id": "autismgpt_1"
+    },
+    {
+      "id": "bullet_analytics_instrumentation",
+      "tags": ["analytics-instrumentation"],
+      "proof_line": "A pre-revenue startup had no tracking when I joined. I shipped their first end-to-end layer — GA4, a 14-event PostHog taxonomy, Stripe-to-Slack alerts — all feeding one weekly funnel dashboard across web, product, and revenue. And I got it done asking the two-person product team for only three new events.",
+      "source_ledger_id": "autismgpt_3"
+    },
+    {
+      "id": "bullet_outbound_gtm",
+      "tags": ["outbound-gtm-engineering"],
+      "proof_line": "Built outbound from scratch for an early-stage consumer-health startup. Clay plus Instantly, LLM-personalized first lines. I sent manually to 120 SLPs and BCBAs for four weeks before automating anything. Nine trial signups, retaining at 3.2x the cold-acquired baseline.",
+      "source_ledger_id": "autismgpt_4"
+    },
+    {
+      "id": "bullet_document_extraction_pipeline",
+      "tags": ["document-extraction-pipeline"],
+      "proof_line": "A PCB manufacturer was keying orders by hand off five different file formats, mixed Chinese and English. I built the pipeline that reads all five and pulls 28+ manufacturing fields into structured data their production system could consume directly.",
+      "source_ledger_id": "ecloud_1"
+    },
+    {
+      "id": "bullet_agentic_llm_extraction",
+      "tags": ["agentic-llm-extraction"],
+      "proof_line": "Same PCB client. I wrote the Claude API workflow that extracts board layers, surface finish, copper weight, solder mask, and impedance. Every field comes back with a confidence score and a pointer to the source snippet, so the operator reviews the model's output without re-opening the PDF.",
+      "source_ledger_id": "ecloud_2"
+    },
+    {
+      "id": "bullet_workflow_time_reduction",
+      "tags": ["workflow-automation-impact"],
+      "proof_line": "The PCB deployment cut per-order processing from 15 minutes of manual entry to 30 seconds of review — a 97% drop. The data-entry errors that had been causing production delays went away with it.",
+      "source_ledger_id": "ecloud_5"
+    },
+    {
+      "id": "bullet_multi_agent_assistant",
+      "tags": ["multi-agent-ai"],
+      "proof_line": "Shipped a multi-agent assistant on Vertex AI with Google ADK for a healthcare-adjacent diet app. It handles FAQ, scheduling, and email workflow routing — three separate support workflows collapsed into one agent.",
+      "source_ledger_id": "nuonc_1"
+    },
+    {
+      "id": "bullet_multimodal_ai",
+      "tags": ["multimodal-ai-integration"],
+      "proof_line": "Wired Gemini's multimodal API into a diet app. Users snap a meal photo, get nutrition extraction and dietary-compliance classification back. Retention went up 20% across ~200 beta users after launch.",
+      "source_ledger_id": "nuonc_2"
+    },
+    {
+      "id": "bullet_process_optimization_root_cause",
+      "tags": ["business-process-optimization"],
+      "proof_line": "A cross-border payments platform was losing onboarding to a rework loop. I pulled the submission data, found most resubmissions had no field changes, and partnered with Product on field-level rejection messaging — rework dropped from 50% to 30%.",
+      "source_ledger_id": "ant_2"
+    },
+    {
+      "id": "bullet_fraud_link_analysis",
+      "tags": ["fraud-pattern-detection"],
+      "proof_line": "On a large e-commerce marketplace I ran link analysis across merchant data, clustering on shared registration addresses and referral patterns to surface coordinated abuse — click-farming and Sybil rings, mostly. The sweep blocked 200+ applications and froze 100+ accounts.",
+      "source_ledger_id": "ant_3"
+    },
+    {
+      "id": "bullet_kyc_sanctions_triage",
+      "tags": ["kyc-sanctions-triage"],
+      "proof_line": "At a cross-border payments platform I worked through about 50 KYC and sanctions cases a day. SQL pulls across IP, case history, and alert volume were how I cleared roughly half the daily alerts and kept onboarding moving.",
+      "source_ledger_id": "ant_1"
+    },
+    {
+      "id": "bullet_etl_normalization",
+      "tags": ["etl-data-normalization"],
+      "proof_line": "For an inflation-nowcasting research project I built the ETL pipeline — source-specific scrapers across six grocery platforms, regex-based unit and SKU normalization. Raw heterogeneous web pages went in, a clean 60,000+ record analytical dataset came out.",
+      "source_ledger_id": "boston_3"
+    },
+    {
+      "id": "bullet_llm_orchestration_pipeline",
+      "tags": ["llm-orchestration-pipeline"],
+      "proof_line": "On a personal project I architected an end-to-end Python networking pipeline using Model Context Protocol for LLM orchestration. It parses 100+ job descriptions a day and surfaces the right hiring managers and alumni per role.",
+      "source_ledger_id": "networking_1"
+    },
+    {
+      "id": "bullet_fault_tolerant_api",
+      "tags": ["fault-tolerant-architecture"],
+      "proof_line": "Same pipeline — I wrote the fallback layer that daisy-chains five search backends and progressively broadens the query. The workflow finishes even when individual APIs rate-limit or fail outright.",
+      "source_ledger_id": "networking_3"
+    },
+    {
+      "id": "bullet_marketplace_economics",
+      "tags": ["marketplace-economics-modeling"],
+      "proof_line": "On a personal project I ran marketplace economics on 100K+ Olist orders, chaining delivery delay to review score, repeat purchase, CLV, and 24-month NPV. The question was whether logistics investment or seller-quality programs pay back faster.",
+      "source_ledger_id": "marketplace_1"
+    }
+  ]
+}
