@@ -42,6 +42,21 @@ def test_recipient_insight_bundle_minimal():
     assert b.hiring_signal is None
 
 
+def test_recipient_insight_bundle_accepts_icebreaker_text():
+    b = RecipientInsightBundle.model_validate({
+        "best_signal": "post_insight",
+        "best_signal_quote": "agent-per-workflow",
+        "best_signal_source": "post:1",
+        "current_focus": "agent workflows",
+        "inferred_challenge": "",
+        "topical_overlap_keywords": ["agent"],
+        "relevant_experience": [],
+        "hiring_signal": None,
+        "icebreaker_text": "Saw your point on agent-per-workflow systems. That maps to the SE role.",
+    })
+    assert b.icebreaker_text.startswith("Saw your point")
+
+
 def test_recipient_insight_bundle_rejects_unknown_signal():
     import pytest
     with pytest.raises(Exception):
@@ -105,8 +120,22 @@ from email_generator import EmailGenerator
 
 
 def _make_generator():
-    # EmailGenerator expects user_profile.json + career_ledger.yaml in repo root.
-    return EmailGenerator()
+    # The prompt-building tests only need the instance methods, not file-backed init.
+    gen = EmailGenerator.__new__(EmailGenerator)
+    gen.user_profile = {"name": "", "linkedin_url": "", "education": {}, "email": "", "phone": ""}
+    gen.career_ledger = {}
+    gen._ledger_index = None
+    return gen
+
+
+def test_layer1_prompt_requests_icebreaker_text():
+    gen = _make_generator()
+    prompt = gen._build_layer1_user_prompt(
+        {"first_name": "A", "last_name": "B", "persona": "hiring_manager"},
+        {"role_title": "Solutions Engineer", "core_skills": [], "domain_keywords": []},
+        {},
+    )
+    assert "icebreaker_text" in prompt
 
 
 def test_summarize_recipient_fallback_on_double_parse_failure():
@@ -132,6 +161,37 @@ def test_summarize_recipient_fallback_on_double_parse_failure():
     assert "CEO" in bundle.best_signal_quote and "Klarity" in bundle.best_signal_quote
     assert bundle.best_signal_source == "fallback"
     assert bundle.hiring_signal is None
+
+
+def test_summarize_recipient_fills_empty_icebreaker_text():
+    gen = _make_generator()
+    contact = {
+        "headline": "CEO at Klarity",
+        "current_title": "CEO",
+        "enriched_company": "Klarity",
+        "about": "",
+        "post_items": [],
+        "experience": [],
+        "active_hiring_signal": False,
+        "hiring_signal_post": {},
+    }
+    jd_data = {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": []}
+    llm_bundle = RecipientInsightBundle.model_validate({
+        "best_signal": "post_insight",
+        "best_signal_quote": "agent-per-workflow",
+        "best_signal_source": "post:1",
+        "current_focus": "agent workflows",
+        "inferred_challenge": "",
+        "topical_overlap_keywords": ["agent"],
+        "relevant_experience": [],
+        "hiring_signal": None,
+    })
+
+    with patch("email_generator._call_layer1_llm", return_value=llm_bundle):
+        bundle = gen.summarize_recipient(contact, jd_data, research_brief={})
+
+    assert bundle.icebreaker_text.strip()
+    assert "agent-per-workflow" in bundle.icebreaker_text or "agent workflows" in bundle.icebreaker_text
 
 
 def test_summarize_recipient_fallback_preserves_hiring_signal():
@@ -226,6 +286,58 @@ def test_compose_email_fallback_active_hiring():
         )
 
     assert "before i apply" in draft.ask.lower()
+
+
+def test_compose_email_llm_source_uses_verbatim_prompt(monkeypatch):
+    gen = _make_generator()
+    bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    captured = {}
+
+    def fake_layer2(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        captured["user"] = user_prompt
+        return EmailDraft(subject="s", icebreaker="ice.", proof_line="proof.", ask="ask?")
+
+    monkeypatch.setattr("email_generator._call_layer2_llm", fake_layer2)
+    gen.compose_email(
+        bundle=bundle,
+        persona="hiring_manager",
+        flavor="standard",
+        jd_data={"role_title": "SE", "strategic_goal": ""},
+        achievement_text="I shipped a LangGraph workflow.",
+        recipient={"first_name": "A", "enriched_company": "Klarity"},
+        proof_source="llm",
+    )
+
+    assert "Place it in the body verbatim" in captured["system"]
+    assert "Never paraphrase" in captured["system"]
+    assert "Drawing on X" in captured["system"]
+    assert "leveraging" in captured["system"]
+
+
+def test_compose_email_fallback_source_keeps_legacy_paraphrase_prompt(monkeypatch):
+    gen = _make_generator()
+    bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    captured = {}
+
+    def fake_layer2(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        return EmailDraft(subject="s", icebreaker="ice.", proof_line="proof.", ask="ask?")
+
+    monkeypatch.setattr("email_generator._call_layer2_llm", fake_layer2)
+    gen.compose_email(
+        bundle=bundle,
+        persona="hiring_manager",
+        flavor="standard",
+        jd_data={"role_title": "SE", "strategic_goal": ""},
+        achievement_text="At LegacyCo, I shipped X.",
+        recipient={"first_name": "A", "enriched_company": "Klarity"},
+        proof_source="fallback",
+    )
+
+    assert "Paraphrase achievement_text" in captured["system"]
+    assert "Place it in the body verbatim" not in captured["system"]
+    assert "leveraging" in captured["system"]
 
 
 def test_select_proof_point_uses_bundle_keywords(monkeypatch):
@@ -355,6 +467,58 @@ def test_scan_banned_phrases_empty_slot_gets_fallback():
     assert len(out.icebreaker.strip()) > 0
 
 
+def test_enforce_slot_lengths_preserves_proof_line_when_requested():
+    gen = _make_generator()
+    proof_line = " ".join(["proof"] * 25)
+    long_icebreaker = " ".join(["ice"] * 200)
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on this be useful?",
+    )
+
+    out = gen._enforce_slot_lengths(draft, preserve_proof_line=True)
+
+    assert out.proof_line == proof_line
+    assert len(out.icebreaker.split()) <= 20
+
+
+def test_enforce_slot_lengths_default_still_trims_proof_first():
+    gen = _make_generator()
+    proof_line = " ".join(["proof"] * 40)
+    long_icebreaker = " ".join(["ice"] * 200)
+    draft = EmailDraft(
+        subject="x y",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on this be useful?",
+    )
+
+    out = gen._enforce_slot_lengths(draft)
+
+    assert out.proof_line != proof_line
+    assert len(out.proof_line.split()) <= 25
+
+
+def test_scan_banned_phrases_can_preserve_proof_line_verbatim():
+    gen = _make_generator()
+    proof_line = "Hope this email finds you well. I shipped work."
+    draft = EmailDraft(
+        subject="Hope this email finds you well. quick note.",
+        icebreaker="Hope this email finds you well. Saw your post.",
+        proof_line=proof_line,
+        ask="Hope this email finds you well. Would 15 minutes be useful?",
+    )
+
+    out = gen._scan_banned_phrases(draft, preserve_proof_line=True)
+
+    assert out.proof_line == proof_line
+    assert "hope this email finds you well" not in out.subject.lower()
+    assert "hope this email finds you well" not in out.icebreaker.lower()
+    assert "hope this email finds you well" not in out.ask.lower()
+
+
 # ─── Task 11: _generate_email_two_layer orchestrator + generate_email dispatcher ─
 
 def test_generate_email_two_layer_routes_hm_through_new_path():
@@ -422,6 +586,188 @@ def test_generate_email_non_hm_persona_stays_on_single_layer(monkeypatch):
     assert "subject" in out and "body" in out
 
 
+def test_two_layer_path_uses_llm_experience_selector(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker="Saw your point on narrow agents.",
+        proof_line="I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    calls = []
+
+    def fake_select(**kwargs):
+        calls.append(kwargs)
+        return {
+            "proof_line": "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+            "source": "llm",
+            "experience_id": "bullet_agent",
+        }
+
+    captured = {}
+
+    def fake_compose(self, **kwargs):
+        captured.update(kwargs)
+        return fake_draft
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", fake_select)
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", fake_compose)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["icebreaker_text"] == fake_bundle.icebreaker_text
+    assert captured["achievement_text"].startswith("I shipped a LangGraph")
+    assert captured["proof_source"] == "llm"
+    assert "I shipped a LangGraph workflow" in out["body"]
+
+
+def test_two_layer_selector_flag_false_uses_semantic(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    fake_bundle = fake_bundle.model_copy(update={"icebreaker_text": "agent opener"})
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "false")
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr("email_generator.select_experience", lambda *a, **k: (_ for _ in ()).throw(AssertionError("selector should not run")))
+    monkeypatch.setattr(EmailGenerator, "_select_proof_point_semantic", lambda self, jd, bundle: "At LegacyCo, I shipped semantic proof")
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: EmailDraft(
+        subject="s", icebreaker="ice.", proof_line=kwargs["achievement_text"], ask="ask?"
+    ))
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert "At LegacyCo, I shipped semantic proof" in out["body"]
+
+
+def test_two_layer_path_falls_back_if_selector_raises(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = _fake_bundle(quote="agent workflows", focus="workflow design")
+    fake_bundle = fake_bundle.model_copy(update={"icebreaker_text": "agent opener"})
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("bad selector")))
+    monkeypatch.setattr(EmailGenerator, "_select_proof_point_semantic", lambda self, jd, bundle: "At LegacyCo, I shipped semantic proof")
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: EmailDraft(
+        subject="s", icebreaker="ice.", proof_line=kwargs["achievement_text"], ask="ask?"
+    ))
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert "At LegacyCo, I shipped semantic proof" in out["body"]
+
+
+def test_two_layer_llm_proof_line_survives_post_processing(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    proof_line = (
+        "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days "
+        "while keeping every escalation path auditable for the finance team."
+    )
+    long_icebreaker = " ".join(["icebreaker"] * 120)
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker=long_icebreaker,
+        proof_line=proof_line,
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: {"proof_line": proof_line, "source": "llm", "experience_id": "bullet_agent"})
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: fake_draft)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert proof_line in out["body"]
+
+
+def test_two_layer_llm_proof_line_replaces_quoted_prefix_before_post_processing(monkeypatch):
+    gen = _make_generator()
+    fake_bundle = RecipientInsightBundle(
+        best_signal="post_insight",
+        best_signal_quote="Narrow agents beat monolithic LLMs.",
+        best_signal_source="post:1",
+        current_focus="scaling narrow agents",
+        inferred_challenge="eval cost at scale",
+        topical_overlap_keywords=["agent"],
+        relevant_experience=[],
+        hiring_signal=None,
+        icebreaker_text="Saw your point on narrow agents beating monoliths.",
+    )
+    selected_line = (
+        "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days "
+        "while keeping every escalation path auditable for the finance team."
+    )
+    prefixed_line = f'Drawing on "{selected_line}", I built a workflow that kept the process auditable.'
+    fake_draft = EmailDraft(
+        subject="narrow agents",
+        icebreaker=" ".join(["icebreaker"] * 120),
+        proof_line=prefixed_line,
+        ask="Would 15 minutes on eval design be useful?",
+    )
+
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "true")
+    monkeypatch.setattr("email_generator.select_experience", lambda **kwargs: {"proof_line": selected_line, "source": "llm", "experience_id": "bullet_agent"})
+    monkeypatch.setattr("email_generator._call_layer1_llm", lambda *a, **k: fake_bundle)
+    monkeypatch.setattr(EmailGenerator, "compose_email", lambda self, **kwargs: fake_draft)
+
+    out = gen.generate_email(
+        "hiring_manager",
+        {"role_title": "SE", "strategic_goal": "", "core_skills": [], "domain_keywords": [], "niche_tech_stack": []},
+        {"persona": "hiring_manager", "first_name": "A", "enriched_company": "Klarity"},
+        research_brief={},
+    )
+
+    assert f"\n\n{selected_line}\n\n" in out["body"]
+    assert "Drawing on" not in out["body"]
+
+
 # ─── Task 1: Module constants and _LedgerIndex dataclass ─────────────────────
 
 
@@ -474,46 +820,45 @@ def _write_fake_sidecar(path, ledger_path, *, model="text-embedding-3-small",
 
 
 def test_get_ledger_index_raises_when_missing(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator
     import email_generator as eg
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(tmp_path / "nope.json"))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="build_ledger_index"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_raises_on_hash_mismatch(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, bogus_hash=True)
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="stale"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_raises_on_model_mismatch(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH, model="text-embedding-3-large")
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     import pytest
     with pytest.raises(RuntimeError, match="stale|model"):
         gen._get_ledger_index()
 
 
 def test_get_ledger_index_loads_and_memoizes(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
     sidecar = tmp_path / "idx.json"
     _write_fake_sidecar(sidecar, CAREER_LEDGER_PATH)
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
     idx1 = gen._get_ledger_index()
     idx2 = gen._get_ledger_index()
     assert idx1 is idx2
@@ -547,7 +892,7 @@ def test_format_proof_line_empty_action_returns_empty():
 # ─── Task 7: _jd_keyword_scores over loaded index ──────────────────────────
 
 def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
-    from email_generator import EmailGenerator, CAREER_LEDGER_PATH
+    from email_generator import CAREER_LEDGER_PATH
     import email_generator as eg
 
     sidecar = tmp_path / "idx.json"
@@ -569,7 +914,7 @@ def test_jd_keyword_scores_intersection_counts(tmp_path, monkeypatch):
         ],
     }, open(sidecar, "w"))
     monkeypatch.setattr(eg, "CAREER_LEDGER_INDEX_PATH", str(sidecar))
-    gen = EmailGenerator()
+    gen = _make_generator()
 
     jd = {"core_skills": ["Python", "API"], "domain_keywords": [],
           "niche_tech_stack": [], "role_title": "Engineer"}
@@ -597,7 +942,6 @@ def test_cosine_sim_handles_zero_vector():
 
 
 def test_embed_text_calls_openai_with_expected_args(monkeypatch):
-    from email_generator import EmailGenerator
     import email_generator as eg
     captured = {}
 
@@ -615,7 +959,7 @@ def test_embed_text_calls_openai_with_expected_args(monkeypatch):
         embeddings = _FakeEmbeddings()
 
     monkeypatch.setattr(eg, "client", _FakeClient())
-    gen = EmailGenerator()
+    gen = _make_generator()
     vec = gen._embed_text("hello world")
     assert vec == [0.1] * 1536
     assert captured["model"] == "text-embedding-3-small"
@@ -726,7 +1070,7 @@ def test_semantic_selector_blend_weights_applied(monkeypatch):
 
 # ─── Task 10: two-layer path invokes semantic selector ───────────────────────
 
-def test_two_layer_path_uses_semantic_selector():
+def test_two_layer_path_uses_semantic_selector(monkeypatch):
     gen = _make_generator()
 
     fake_bundle = RecipientInsightBundle(
@@ -759,6 +1103,7 @@ def test_two_layer_path_uses_semantic_selector():
         kw_calls.append((jd_data, extra_keywords))
         return "SHOULD-NOT-BE-USED"
 
+    monkeypatch.setenv("USE_LLM_EXPERIENCE_SELECTOR", "false")
     with patch.object(EmailGenerator, "_select_proof_point_semantic", _fake_semantic), \
          patch.object(EmailGenerator, "_select_proof_point", _fake_keyword), \
          patch("email_generator._call_layer1_llm", return_value=fake_bundle), \

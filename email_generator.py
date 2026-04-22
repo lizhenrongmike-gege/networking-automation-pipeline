@@ -7,6 +7,7 @@ from typing import Callable, List, Literal, Optional
 from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
+from experience_selector import select_experience
 
 load_dotenv()
 
@@ -138,6 +139,10 @@ class RecipientInsightBundle(BaseModel):
     topical_overlap_keywords: List[str] = Field(default_factory=list, description="1-3 terms in both recipient content and JD. Lowercase.")
     relevant_experience: List[RelevantExperience] = Field(default_factory=list, description="0-2 entries from recipient.experience ranked by JD overlap.")
     hiring_signal: Optional[HiringSignal] = None
+    icebreaker_text: str = Field(
+        default="",
+        description="Finished 1-2 sentence opener Layer 2 can use or refine; max 35 words.",
+    )
 
 
 class EmailDraft(BaseModel):
@@ -166,17 +171,26 @@ _TWO_LAYER_BANNED_PHRASES = [
 ]
 
 # Shared voice/style rules appended to every Layer 2 system prompt.
+_PROOF_LINE_VERBATIM_CONTRACT = """
+The `proof_line` below is a pre-written sentence about your experience.
+Place it in the body verbatim. You may adjust only tense or a pronoun.
+Never paraphrase, rewrite, summarize, or wrap it in quotation marks.
+Introduce it plainly - do not open with "Drawing on X", "That's why X",
+"With that in mind X", or "Building on X". Let the sentence before it
+set context, then drop the proof_line on its own line or its own sentence.
+""".strip()
+
 _VOICE_RULES = """
 Voice:
-- Spartan and laconic. Short sentences. Cut adverbs. No padding clauses.
-- Use company short-forms: "Klarity" not "Klarity AI Inc"; "Stripe" not "Stripe Inc".
-- Use location short-forms: "San Fran" not "San Francisco Bay Area"; "NYC" not "New York, NY".
-- Reference small, non-obvious specifics from their post/about — a particular
-  phrase, framing, or decision they made. Never "love what you're building"
-  or "love your take on X".
-- Hedging is fine: "or at least I'm guessing that's why..." beats false certainty.
-- Do not use any of these openers: "I came across your profile",
-  "Hope this email finds you well", "I'd love to be considered for any roles".
+- Spartan and laconic. Short sentences. Concrete verbs.
+- No "leveraging", "unifying", "empowering", "synergistic", "holistic".
+- Break thoughts into sentences instead of stacked em-dash clauses.
+- No cookie-cutter praise. No "Love your website", "Impressive work",
+  "Amazing portfolio". If you compliment, it must be one specific
+  non-obvious detail that proves you actually read the source.
+- Close with a concrete ask. Not "I'd love to connect" or
+  "Open to chatting?" - name what you want (15 minutes, a pointer to
+  the right person, a quick opinion on X).
 """.strip()
 
 
@@ -216,6 +230,7 @@ Rules:
 - `topical_overlap_keywords`: 1-3 lowercase terms present in BOTH recipient content AND JD.
 - `relevant_experience`: 0-2 entries from recipient.experience. `overlap_reason` max 15 words.
 - `hiring_signal`: populate when the flag is set; extract `role_mentioned` from post title.
+- `icebreaker_text`: write the finished 1-2 sentence opener using the selected best_signal_quote. This is the actual opener another model will read for experience matching. Keep it concrete, max 35 words.
 
 Never fabricate. Never paraphrase in `best_signal_quote`."""
 
@@ -227,6 +242,10 @@ def _supports_temperature(model: str) -> bool:
     # GPT-5 and o-series reasoning models reject non-default temperature.
     m = model.lower()
     return not (m.startswith("gpt-5") or m.startswith("o1") or m.startswith("o3"))
+
+
+def _use_llm_experience_selector() -> bool:
+    return os.getenv("USE_LLM_EXPERIENCE_SELECTOR", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _call_layer1_llm(system_prompt: str, user_prompt: str) -> RecipientInsightBundle:
@@ -312,36 +331,14 @@ def _call_layer2_llm(system_prompt: str, user_prompt: str) -> EmailDraft:
     return response.choices[0].message.parsed
 
 
-def _use_llm_experience_selector() -> bool:
-    return os.getenv("USE_LLM_EXPERIENCE_SELECTOR", "true").strip().lower() not in ("0", "false", "no", "off")
-
-
-def select_experience(
-    *,
-    icebreaker_text: str,
-    recipient_ctx: dict | None,
-    fallback_fn: Callable[[], str],
-) -> dict:
-    """Selector shim used by the two-layer orchestrator.
-
-    The real LLM-backed selector may live in a separate module in other
-    worktrees. When it is unavailable here, we preserve the legacy semantic
-    fallback so the pipeline still produces a proof line.
-    """
-    try:
-        from experience_selector import select_experience as external_select_experience
-    except Exception:
-        external_select_experience = None
-
-    if external_select_experience is not None:
-        return external_select_experience(
-            icebreaker_text=icebreaker_text,
-            recipient_ctx=recipient_ctx,
-            fallback_fn=fallback_fn,
-        )
-
-    proof_line = fallback_fn()
-    return {"proof_line": proof_line, "source": "fallback", "experience_id": None}
+def _rewrite_layer2_proof_line_instruction(system_prompt: str) -> str:
+    lines = []
+    for line in system_prompt.splitlines():
+        if "proof_line:" in line and "Paraphrase achievement_text" in line:
+            lines.append("- proof_line: use the provided proof_line according to the verbatim contract below.")
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def _university_short(university: str) -> str:
@@ -613,7 +610,10 @@ class EmailGenerator:
 
         for attempt in (1, 2):
             try:
-                return _call_layer1_llm(_LAYER1_SYSTEM_PROMPT, user_prompt)
+                bundle = _call_layer1_llm(_LAYER1_SYSTEM_PROMPT, user_prompt)
+                if not (bundle.icebreaker_text or "").strip():
+                    bundle.icebreaker_text = self._fallback_icebreaker_text(bundle)
+                return bundle
             except Exception as e:
                 if attempt == 2:
                     print(f"   [Layer1] giving up after retry: {e}")
@@ -659,8 +659,18 @@ class EmailGenerator:
             f"active_hiring_signal: {bool(contact.get('active_hiring_signal'))}",
             f"hiring_signal_post: {json.dumps(contact.get('hiring_signal_post') or {}, ensure_ascii=False)}",
             f"Persona: {contact.get('persona','')}",
+            "Return `icebreaker_text` as finished opener prose, not notes.",
         ]
         return "\n".join(lines)
+
+    def _fallback_icebreaker_text(self, bundle: RecipientInsightBundle) -> str:
+        quote = " ".join((bundle.best_signal_quote or "").split())
+        focus = " ".join((bundle.current_focus or "").split())
+        if quote:
+            return f"Saw your point on {quote}. That maps to the role."
+        if focus:
+            return f"I noticed your focus on {focus}. That maps to the role."
+        return "I saw your work and thought it maps to the role."
 
     def _fallback_bundle(self, contact: dict) -> RecipientInsightBundle:
         title = contact.get("enriched_title") or contact.get("current_title") or "a role"
@@ -686,6 +696,7 @@ class EmailGenerator:
             topical_overlap_keywords=[],
             relevant_experience=[],
             hiring_signal=hiring_signal,
+            icebreaker_text=f"I saw your work as {title} at {company}.",
         )
 
     # ─── Layer 2 (two-layer path) ───────────────────────────────────────────
@@ -698,16 +709,21 @@ class EmailGenerator:
         jd_data: dict,
         achievement_text: str,
         recipient: dict,
+        proof_source: str = "fallback",
     ) -> EmailDraft:
         """Produce a 4-slot EmailDraft. Retries once on LLM failure, then
         falls back to a deterministic slot set so the pipeline never drops
         the contact."""
-        system_prompt = (
-            _LAYER2_SYSTEM_PROMPTS[persona][flavor].strip()
-            + "\n\n"
-            + _VOICE_RULES
+        system_prompt = self._build_layer2_system_prompt(persona, flavor, proof_source)
+        user_prompt = self._build_layer2_user_prompt(
+            bundle,
+            persona,
+            flavor,
+            jd_data,
+            achievement_text,
+            recipient,
+            proof_source=proof_source,
         )
-        user_prompt = self._build_layer2_user_prompt(bundle, persona, flavor, jd_data, achievement_text, recipient)
 
         for attempt in (1, 2):
             try:
@@ -720,6 +736,19 @@ class EmailGenerator:
 
         return self._fallback_draft(bundle, flavor, achievement_text)
 
+    def _build_layer2_system_prompt(self, persona: str, flavor: str, proof_source: str) -> str:
+        base_prompt = _LAYER2_SYSTEM_PROMPTS[persona][flavor].strip()
+        if proof_source == "llm":
+            base_prompt = _rewrite_layer2_proof_line_instruction(base_prompt)
+            return (
+                base_prompt
+                + "\n\n"
+                + _PROOF_LINE_VERBATIM_CONTRACT
+                + "\n\n"
+                + _VOICE_RULES
+            )
+        return base_prompt + "\n\n" + _VOICE_RULES
+
     def _build_layer2_user_prompt(
         self,
         bundle: RecipientInsightBundle,
@@ -728,7 +757,13 @@ class EmailGenerator:
         jd_data: dict,
         achievement_text: str,
         recipient: dict,
+        proof_source: str = "fallback",
     ) -> str:
+        label = (
+            "Curated proof_line to place verbatim:"
+            if proof_source == "llm"
+            else "Achievement to reference verbatim in proof_line:"
+        )
         return "\n".join([
             f"Persona: {persona}",
             f"Flavor: {flavor}",
@@ -741,7 +776,7 @@ class EmailGenerator:
             f"JD role title: {jd_data.get('role_title','')}",
             f"JD strategic goal: {jd_data.get('strategic_goal','')}",
             "",
-            "Achievement to reference verbatim in proof_line:",
+            label,
             achievement_text,
         ])
 
@@ -781,7 +816,7 @@ class EmailGenerator:
         )
         return {"subject": draft.subject, "body": body}
 
-    def _enforce_slot_lengths(self, draft: EmailDraft) -> EmailDraft:
+    def _enforce_slot_lengths(self, draft: EmailDraft, preserve_proof_line: bool = False) -> EmailDraft:
         """Target 75-150 words for ice + proof + ask. Trim proof_line to 25
         words first; if still over, trim icebreaker to 20. Never trim ask."""
         total = lambda d: len(d.icebreaker.split()) + len(d.proof_line.split()) + len(d.ask.split())
@@ -801,6 +836,10 @@ class EmailGenerator:
                 cut += "."
             return cut
 
+        if preserve_proof_line:
+            draft = draft.model_copy(update={"icebreaker": _trim_words(draft.icebreaker, 20)})
+            return draft
+
         draft = draft.model_copy(update={"proof_line": _trim_words(draft.proof_line, 25)})
         if total(draft) <= ceiling:
             return draft
@@ -810,7 +849,7 @@ class EmailGenerator:
 
     _ALL_BANNED_PHRASES = [p.lower() for p in BANNED_PHRASES] + [p.lower() for p in _TWO_LAYER_BANNED_PHRASES]
 
-    def _scan_banned_phrases(self, draft: EmailDraft) -> EmailDraft:
+    def _scan_banned_phrases(self, draft: EmailDraft, preserve_proof_line: bool = False) -> EmailDraft:
         """Split each slot into sentences; drop any sentence containing a
         banned phrase. If a slot ends up empty, substitute a minimal fallback."""
         def _clean_slot(text: str, fallback: str) -> str:
@@ -824,12 +863,16 @@ class EmailGenerator:
             out = " ".join(kept).strip()
             return out if out else fallback
 
-        return draft.model_copy(update={
-            "subject":    _clean_slot(draft.subject,    draft.subject or "quick note"),
+        update = {
+            "subject": _clean_slot(draft.subject, draft.subject or "quick note"),
             "icebreaker": _clean_slot(draft.icebreaker, "I caught something in your recent activity — resonated."),
-            "proof_line": _clean_slot(draft.proof_line, draft.proof_line or "I've shipped directly relevant work recently."),
-            "ask":        _clean_slot(draft.ask,        "Would 15 minutes on this be useful?"),
-        })
+            "ask": _clean_slot(draft.ask, "Would 15 minutes on this be useful?"),
+        }
+        if preserve_proof_line:
+            update["proof_line"] = draft.proof_line
+        else:
+            update["proof_line"] = _clean_slot(draft.proof_line, draft.proof_line or "I've shipped directly relevant work recently.")
+        return draft.model_copy(update=update)
 
     # ─── Icebreaker LLM call ────────────────────────────────────────────────
     def _build_recipient_context(self, recipient: dict, research_brief: dict) -> str:
@@ -1064,9 +1107,13 @@ PERSONA: {persona}
             jd_data=jd_data,
             achievement_text=achievement or "",
             recipient=recipient,
+            proof_source=proof_source,
         )
-        draft = self._enforce_slot_lengths(draft)
-        draft = self._scan_banned_phrases(draft)
+        preserve_proof_line = proof_source == "llm"
+        if preserve_proof_line and achievement:
+            draft = draft.model_copy(update={"proof_line": achievement})
+        draft = self._enforce_slot_lengths(draft, preserve_proof_line=preserve_proof_line)
+        draft = self._scan_banned_phrases(draft, preserve_proof_line=preserve_proof_line)
         return self._render_email_from_slots(draft, recipient)
 
     def generate_email(self, persona: str, jd_data: dict, recipient: dict, research_brief: dict = None) -> dict:

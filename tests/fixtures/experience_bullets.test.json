@@ -1,0 +1,22 @@
+{
+  "experiences": [
+    {
+      "id": "bullet_agent",
+      "tags": ["agentic-workflow"],
+      "proof_line": "I shipped a LangGraph workflow that cut post-sales handoff time from 21 days to 6 days.",
+      "source_ledger_id": "agent_1"
+    },
+    {
+      "id": "bullet_kyc",
+      "tags": ["kyc-sanctions-triage"],
+      "proof_line": "I worked roughly 50 KYC and sanctions cases a day using SQL pulls across IP, case history, and alert volume.",
+      "source_ledger_id": "kyc_1"
+    },
+    {
+      "id": "bullet_outbound",
+      "tags": ["outbound-gtm-engineering"],
+      "proof_line": "I built a Clay plus Instantly outbound loop that produced nine trial signups from 120 hand-reviewed prospects.",
+      "source_ledger_id": "gtm_1"
+    }
+  ]
+}
